@@ -217,13 +217,13 @@
         {
           "criterion": "AC-65",
           "covers": "The settings checks",
-          "name": null,
+          "name": "AC-65: advisory alerts are on",
           "reason": "Only if Fred has already changed the setting"
         },
         {
           "criterion": "AC-66",
           "covers": "The settings checks",
-          "name": null,
+          "name": "AC-66: private vulnerability reporting is on",
           "reason": "Only if Fred has already changed the setting"
         }
       ]
