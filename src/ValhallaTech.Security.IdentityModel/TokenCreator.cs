@@ -21,14 +21,8 @@ public sealed class TokenCreator
     /// <summary>The text is encoded again and never shown in a web page, so only what JSON itself needs is escaped.</summary>
     private static readonly JsonWriterOptions s_writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    /// <summary>
-    /// No object in a claim's value, at any depth, may have a name twice, and all text in it must be valid Unicode.
-    /// </summary>
-    private static readonly JsonSerializerOptions s_claimOptions = new()
-    {
-        AllowDuplicateProperties = false,
-        Encoder = new ValidTextEncoder(),
-    };
+    /// <summary>No object in a claim's value, at any depth, may have a name twice.</summary>
+    private static readonly JsonSerializerOptions s_claimOptions = new() { AllowDuplicateProperties = false };
 
     private readonly string _issuer;
     private readonly SigningKey _key;
@@ -85,8 +79,8 @@ public sealed class TokenCreator
     /// <returns>The token in its compact form. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The audience is missing, the subject, the lifetime, the token type or a claim is not allowed, or a text is not valid
-    /// Unicode. The message names it, and no token is made.
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed. The
+    /// message names it, and no token is made.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public async Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default)
@@ -125,6 +119,11 @@ public sealed class TokenCreator
             throw NewClaimError(name, "has a name that is not valid Unicode text");
         }
 
+        if (value is string text && !Utf16.IsValid(text))
+        {
+            throw NewClaimError(name, "must be valid Unicode text");
+        }
+
         JsonElement json;
         try
         {
@@ -132,10 +131,7 @@ public sealed class TokenCreator
         }
         catch (Exception e) when (e is NotSupportedException or JsonException or ArgumentException)
         {
-            throw NewClaimError(
-                name,
-                "cannot be written as JSON, has a name twice in one object, or holds text that is not valid Unicode",
-                e);
+            throw NewClaimError(name, "cannot be written as JSON, or has a name twice in one object", e);
         }
 
         if (name is "nbf")

@@ -72,7 +72,7 @@ internal sealed partial class TokenAuthenticationHandler(
     /// </summary>
     private AuthenticationTicket MakeTicket(ClaimsIdentity identity)
     {
-        // Every accepted token has one exp, which the check has already read as a whole number.
+        // Every accepted token has one exp. The check has rounded it to a whole number, so this always reads.
         string expires = identity.FindFirst(claim => claim.Type == JwtRegisteredClaimNames.Exp)!.Value;
         long seconds = Math.Min(long.Parse(expires, CultureInfo.InvariantCulture), s_lastPossibleSecond);
         var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.FromUnixTimeSeconds(seconds) };

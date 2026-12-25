@@ -34,8 +34,8 @@ public sealed class TokenDescription
     /// More claims for the token, by name. Empty by default, and never null. <c>iss</c>, <c>aud</c>, <c>sub</c>,
     /// <c>iat</c> and <c>exp</c> are refused here, because other settings and the clock decide them. <c>nbf</c> must be a
     /// whole number of seconds that is not later than <c>exp</c>, and <c>jti</c> must be text that is not blank.
-    /// A value is refused when a JSON object in it, at any depth, has the same name twice. Every name and every text in a
-    /// value must be valid Unicode.
+    /// A value is refused when a JSON object in it, at any depth, has the same name twice. The name of a claim, and a value
+    /// that is a <see cref="string"/>, must be valid Unicode. Text deeper inside a value is written as .NET writes it.
     /// </summary>
     public IDictionary<string, object> Claims { get; } = new Dictionary<string, object>();
 }
