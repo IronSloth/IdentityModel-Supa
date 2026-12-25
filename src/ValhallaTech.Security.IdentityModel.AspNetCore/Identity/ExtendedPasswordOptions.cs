@@ -11,12 +11,14 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore.Identity;
 public class ExtendedPasswordOptions : PasswordOptions
 {
     /// <summary>
-    /// The maximum length of the password.
+    /// The highest number of characters a password may have. Null, the default, means no limit.
     /// </summary>
+    /// <remarks>A value of 0 or less, or below <see cref="PasswordOptions.RequiredLength"/>, is invalid.</remarks>
     public int? MaxLength { get; set; }
 
     /// <summary>
-    /// The maximum number of consecutive identical characters allowed in the password.
+    /// The highest number of identical characters allowed in a row. Null, the default, means no limit.
     /// </summary>
+    /// <remarks>A value of 0 or less is invalid.</remarks>
     public int? MaxConsecutiveChars { get; set; }
 }
