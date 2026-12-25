@@ -38,24 +38,67 @@
         "LifetimeRuleTests",
         "ChallengeWriterTests"
       ],
+      "otherUnitTestClasses": [
+        "KeyInputTests",
+        "PublishedKeySetTests",
+        "ValidatorSettingTests"
+      ],
       "guards": [
         {
           "criterion": "AC-14",
-          "covers": "The listing of members by reflection",
-          "name": null,
+          "name": "AC-14 T-15: no public member of the core package takes text or bytes as a key",
+          "reason": "The stubs already have the final surface, which takes no text as a key"
+        },
+        {
+          "criterion": "AC-14",
+          "name": "AC-14 T-15: no public member of the AspNetCore package takes text or bytes as a key",
           "reason": "The stubs already have the final surface, which takes no text as a key"
         },
         {
           "criterion": "AC-17",
-          "covers": "Both parts",
-          "name": "AC-17[ :]*",
+          "name": "AC-17: every public member of the core package is a listed choice or an ordinary setting",
+          "reason": "The stubs already have the final options, and all choices are off"
+        },
+        {
+          "criterion": "AC-17",
+          "name": "AC-17: every public member of the AspNetCore package is a listed choice or an ordinary setting",
+          "reason": "The stubs already have the final options, and all choices are off"
+        },
+        {
+          "criterion": "AC-17",
+          "name": "AC-17: every named choice of the core package is off by default",
+          "reason": "The stubs already have the final options, and all choices are off"
+        },
+        {
+          "criterion": "AC-17",
+          "name": "AC-17: every named choice of the AspNetCore package is off by default",
           "reason": "The stubs already have the final options, and all choices are off"
         },
         {
           "criterion": "AC-61",
-          "covers": "Descriptions and null information",
-          "name": null,
+          "name": "AC-61: every public type and member of the core package has a summary",
           "reason": "The build enforces both from WI-1 on"
+        },
+        {
+          "criterion": "AC-61",
+          "name": "AC-61: every public type and member of the AspNetCore package has a summary",
+          "reason": "The build enforces both from WI-1 on"
+        },
+        {
+          "criterion": "AC-61",
+          "name": "AC-61: every public member of the core package states its nulls",
+          "reason": "The build enforces both from WI-1 on"
+        },
+        {
+          "criterion": "AC-61",
+          "name": "AC-61: every public member of the AspNetCore package states its nulls",
+          "reason": "The build enforces both from WI-1 on"
+        }
+      ],
+      "outsideTheChain": [
+        {
+          "class": "InteropHelperTests",
+          "reason": "It runs the own checks of the Node helper, and no library code"
         }
       ]
     },
@@ -86,7 +129,12 @@
         "ConcatKdfTests",
         "EncryptedTokenReaderTests"
       ],
-      "guards": []
+      "otherUnitTestClasses": [
+        "DecryptionKeyTests",
+        "EncryptionKeyTests"
+      ],
+      "guards": [],
+      "outsideTheChain": []
     },
     {
       "chain": "C",
@@ -104,14 +152,15 @@
       "unitTestClasses": [
         "IssuerKeyScheduleTests"
       ],
+      "otherUnitTestClasses": [],
       "guards": [
         {
           "criterion": "AC-37",
-          "covers": "The whole criterion",
-          "name": "AC-37[ :]*",
+          "name": "AC-37: 1000 tokens with unknown key IDs cause at most one more read",
           "reason": "WI-7 reads the keys once and never again, so there is nothing to limit yet"
         }
-      ]
+      ],
+      "outsideTheChain": []
     },
     {
       "chain": "D",
@@ -130,7 +179,17 @@
       "unitTestClasses": [
         "OpenBaoAnswerTests"
       ],
-      "guards": []
+      "otherUnitTestClasses": [
+        "OpenBaoExchangeTests",
+        "OpenBaoSettingTests"
+      ],
+      "guards": [],
+      "outsideTheChain": [
+        {
+          "class": "OpenBaoServerTests",
+          "reason": "It checks the OpenBao server that the tests start, and no library code"
+        }
+      ]
     },
     {
       "chain": "E",
@@ -156,14 +215,15 @@
         "ProofAgeTests",
         "SingleCopyProofRecordTests"
       ],
+      "otherUnitTestClasses": [],
       "guards": [
         {
           "criterion": "AC-38",
-          "covers": "The whole criterion",
-          "name": "AC-38[ :]*",
+          "name": "AC-38: an API that does not turn DPoP on is an ordinary bearer API",
           "reason": "It states that a bearer API is unchanged, and WI-8 already built that"
         }
-      ]
+      ],
+      "outsideTheChain": []
     },
     {
       "chain": "F",
@@ -181,20 +241,60 @@
       "unitTestClasses": [
         "PasswordRuleSetTests"
       ],
+      "otherUnitTestClasses": [],
       "guards": [
         {
           "criterion": "AC-49",
-          "covers": "The two valid settings: equal lengths and no value",
-          "name": null,
+          "name": "AC-49: the app starts when MaxLength equals RequiredLength",
+          "reason": "Nothing rejects any setting yet"
+        },
+        {
+          "criterion": "AC-49",
+          "name": "AC-49: the app starts with no value for both limits",
           "reason": "Nothing rejects any setting yet"
         },
         {
           "criterion": "AC-50",
-          "covers": "The rows aaa and aaaa and aAaA and 64 and 65 and 10000 characters without repeats and no value for both limits",
-          "name": null,
+          "name": "AC-50: accepts aaa",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: rejects aaaa",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: accepts aAaA",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: accepts 64 characters without repeats",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: rejects 65 characters without repeats",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: rejects 10000 characters without repeats",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: accepts aaaaaaaa with no value for both limits",
+          "reason": "The current validator is already right for them"
+        },
+        {
+          "criterion": "AC-50",
+          "name": "AC-50: accepts 10000 characters with no value for both limits",
           "reason": "The current validator is already right for them"
         }
-      ]
+      ],
+      "outsideTheChain": []
     },
     {
       "chain": "G",
@@ -213,20 +313,20 @@
         "AC-67"
       ],
       "unitTestClasses": [],
+      "otherUnitTestClasses": [],
       "guards": [
         {
           "criterion": "AC-65",
-          "covers": "The settings checks",
           "name": "AC-65: advisory alerts are on",
-          "reason": "Only if Fred has already changed the setting"
+          "reason": "The owner had already changed the setting"
         },
         {
           "criterion": "AC-66",
-          "covers": "The settings checks",
           "name": "AC-66: private vulnerability reporting is on",
-          "reason": "Only if Fred has already changed the setting"
+          "reason": "The owner had already changed the setting"
         }
-      ]
+      ],
+      "outsideTheChain": []
     }
   ]
 }

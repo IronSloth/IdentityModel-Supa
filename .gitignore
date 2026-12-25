@@ -351,3 +351,6 @@ MigrationBackup/
 
 # Jetbrains
 .idea/
+
+# Reports of the speed measurements
+/speed/

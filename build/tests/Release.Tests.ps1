@@ -204,10 +204,10 @@ BeforeAll {
     }
 
     function Get-RunJob {
-        # The jobs of a workflow run, in its latest attempt.
-        param([object]$RunId)
+        # The jobs of a workflow run, in its latest attempt or in all of them.
+        param([object]$RunId, [ValidateSet('latest', 'all')][string]$Filter = 'latest')
 
-        Get-GitHubList -Path "repos/$repository/actions/runs/$RunId/jobs?filter=latest" -Property 'jobs'
+        Get-GitHubList -Path "repos/$repository/actions/runs/$RunId/jobs?filter=$Filter" -Property 'jobs'
     }
 
     function Get-RunArtifact {
@@ -446,6 +446,13 @@ BeforeAll {
         # Attempt n of a run keeps the artifact speed-<system>-<n>, which holds speed-<system>.csv. That file has one
         # line for each operation, with at least these columns: operation, supported (yes or no), libraryMeanNs,
         # microsoftMeanNs, controlRatio, microsoftVersion and codeHash. A value that was not measured is empty.
+        #
+        # The job speed-<system> writes it. When only some jobs of a run are repeated, GitHub lists the others in the new
+        # attempt too, as copies with their old times. An attempt in which the job did not run is left out. An attempt in
+        # which it ran and left no report is void, and so is one whose job is not listed.
+        #
+        # ExpiredAt is set when GitHub no longer keeps the report. After 90 days, the longest that GitHub keeps the files
+        # of a public repository, it stops listing them. So a job that succeeded that long ago had a report, and lost it.
         param([string]$ReleaseHash)
 
         $numberColumns = 'libraryMeanNs', 'microsoftMeanNs', 'controlRatio'
@@ -464,16 +471,32 @@ BeforeAll {
                 if ($isReleaseCode -and ($record.Status -ne 200 -or $record.Body.run_started_at -isnot [datetime])) {
                     throw "Attempt $attempt of speed run $($run.id) cannot be read."
                 }
+                $jobs = $isReleaseCode ?
+                    @(Get-GitHubList -Path "repos/$repository/actions/runs/$($run.id)/attempts/$attempt/jobs" -Property 'jobs') :
+                    @()
 
                 foreach ($system in $systems) {
                     try {
                         $name = "speed-$system-$attempt"
                         $artifact = Get-RunArtifact -RunId $run.id | Where-Object { $_.name -ceq $name }
-                        # A report that GitHub deleted could have been a failure, so it is never taken for a void run.
-                        if ($artifact -and $artifact.expired) { throw "GitHub no longer keeps $name of speed run $($run.id)." }
+                        $job = $jobs | Where-Object { $_.name -ceq "speed-$system" } | Select-Object -First 1
+                        if (-not $artifact -and $job -and $record.Body.status -eq 'completed') {
+                            # A job without a runner never started, and one that ended before the attempt began is a copy.
+                            $isCopy = $job.completed_at -and $job.completed_at -lt $record.Body.run_started_at
+                            if (-not $job.runner_id -or $isCopy) { continue }
+                        }
+
+                        $expiredAt = $null
+                        if ($artifact) {
+                            if ($artifact.expired) { $expiredAt = $artifact.expires_at ?? $record.Body.run_started_at.AddDays(90) }
+                        }
+                        elseif ($job -and $job.conclusion -eq 'success') {
+                            $lastDay = $record.Body.run_started_at.AddDays(90)
+                            if ($lastDay -le [datetime]::UtcNow) { $expiredAt = $lastDay }
+                        }
 
                         $rows = @()
-                        if ($artifact) {
+                        if ($artifact -and -not $expiredAt) {
                             $folder = Save-RunArtifact -RunId $run.id -Name $name
                             $rows = @(Import-Csv -LiteralPath (Join-Path -Path $folder -ChildPath "speed-$system.csv"))
                             # Only a run without a report is void. A report without a line is not readable.
@@ -487,6 +510,7 @@ BeforeAll {
                             CodeHash     = $commitHash
                             ReportedHash = @($rows | ForEach-Object { $_.codeHash } | Sort-Object -Unique)
                             IsFinished   = $record.Body.status -eq 'completed'
+                            ExpiredAt    = $expiredAt
                             Operations   = @($rows | ForEach-Object {
                                     $row = $_
                                     [pscustomobject]@{
@@ -532,6 +556,7 @@ BeforeAll {
 
         $runs = @(Get-SpeedRun -ReleaseHash $codeHash)
         $supported = @()
+        $judged = @()
         foreach ($system in $systems) {
             foreach ($run in $runs | Where-Object { $_.System -eq $system }) {
                 foreach ($hash in $run.ReportedHash | Where-Object { $_ -ne $run.CodeHash -and $codeHash -in $_, $run.CodeHash }) {
@@ -540,13 +565,40 @@ BeforeAll {
                 if ($run.CodeHash -eq $codeHash -and -not $run.IsFinished) { "Speed run $($run.Id) on $system is not finished." }
             }
 
-            $choice = Select-SpeedRun -Run $runs -CodeHash $codeHash -System $system
+            # The first valid run counts (AD-32). A report that GitHub no longer keeps could have been that run, and could
+            # have been over the limit. Nobody can tell, so the strictest reading that still allows a release is this:
+            # - It never counts as a pass, and it adds to the 3 void runs, because it could have been void too.
+            # - A run that started while the report could still be read may be a repeat of a failure, so it does not
+            #   count either. The first valid run that started after the report expired counts instead.
+            # - The first valid run that can still be read has to be within the limit as well, as a known failure stays.
+            # A report that expired after an earlier valid run changes nothing, because that earlier run counts.
+            $candidates = @($runs | Where-Object { $_.System -eq $system -and $_.CodeHash -eq $codeHash })
+            $expired = @($candidates | Where-Object { $_.ExpiredAt })
+            $firstChoice = Select-SpeedRun -Run $candidates -CodeHash $codeHash -System $system
+            $choice = $firstChoice
+            while ($choice -and $choice.Run -and @($expired | Where-Object {
+                        $_.StartedAt -lt $choice.Run.StartedAt -and $choice.Run.StartedAt -lt $_.ExpiredAt
+                    }).Count -gt 0) {
+                $candidates = @($candidates | Where-Object { $_.Id -ne $choice.Run.Id })
+                $choice = Select-SpeedRun -Run $candidates -CodeHash $codeHash -System $system
+            }
+
             if ($null -eq $choice -or $null -eq $choice.Run) {
                 $voidCount = $null -eq $choice ? 0 : $choice.VoidCount
                 "There is no valid speed run of this code on $system. Void runs: $voidCount. After 3 the release halts."
-                continue
+                foreach ($run in $expired) {
+                    "Measure the speed on $system again: GitHub no longer keeps the report of speed run $($run.Id), which could " +
+                    "have been over the limit. Only a run that started after $($run.ExpiredAt.ToString('u')) can replace it."
+                }
             }
+            foreach ($counted in @($firstChoice, $choice) | Where-Object { $_ -and $_.Run } | Sort-Object -Property { $_.Run.Id } -Unique) {
+                $judged += [pscustomobject]@{ System = $system; Choice = $counted }
+            }
+        }
 
+        foreach ($judgment in $judged) {
+            $system = $judgment.System
+            $choice = $judgment.Choice
             $id = "Speed run $($choice.Run.Id) on $system"
             if ($choice.VoidCount -ge 3) { "$id came after $($choice.VoidCount) void runs. After 3 the release halts." }
             foreach ($row in $choice.Run.Operations) {
@@ -570,9 +622,17 @@ BeforeAll {
                 }
 
                 $supported += $operation
-                if ($operation -cin $limited -and $null -eq $row.ControlRatio) { "$id has no control ratio for '$operation'." }
+                # The limit counts only where Microsoft.IdentityModel can do the same (decision A-1), and it opens A256GCM
+                # tokens on Windows only. So on Linux that one row may lack both the Microsoft time and the control ratio.
+                # With either of them it is judged like every other limited row. A missing number is $null here, and so is
+                # a cell that holds something else, but the loop over Unreadable has already reported the second.
+                $isCompared = $operation -cin $limited
+                if ($system -eq 'linux' -and $operation -ceq 'open and check encrypted') {
+                    $isCompared = $null -ne $row.MicrosoftMean -or $null -ne $row.ControlRatio
+                }
+                if ($isCompared -and $null -eq $row.ControlRatio) { "$id has no control ratio for '$operation'." }
                 if ($null -eq $row.LibraryMean) { "$id has no mean time for '$operation'." }
-                elseif ($operation -cin $limited) {
+                elseif ($isCompared) {
                     if ($null -eq $row.MicrosoftMean) {
                         "$id has no mean time of Microsoft.IdentityModel for '$operation'."
                         continue
@@ -1195,7 +1255,13 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
             # P: the moment the first package appeared on the feed.
             $firstPublished = $packageIds | ForEach-Object { (Get-FeedVersion -PackageId $_).Version } | Where-Object { $_ } |
                 ForEach-Object { $_.created_at } | Sort-Object | Select-Object -First 1
-            if ($publish -and $firstPublished -and $firstPublished -lt $publish.started_at) { 'The first package is older than the publish job.' }
+            if ($publish -and $firstPublished) {
+                # A repeated job starts after the packages that an earlier attempt pushed, so the earliest attempt counts.
+                # An attempt without a runner never started, so it cannot have pushed anything.
+                $attempts = @(Get-RunJob -RunId $publish.run_id -Filter 'all' | Where-Object { $_.name -ceq 'publish' -and $_.runner_id })
+                $firstStart = @($publish) + $attempts | ForEach-Object { $_.started_at } | Sort-Object | Select-Object -First 1
+                if ($firstPublished -lt $firstStart) { 'The first package is older than the publish job.' }
+            }
 
             $records = [ordered]@{}
             $ciRun = Get-CiRun

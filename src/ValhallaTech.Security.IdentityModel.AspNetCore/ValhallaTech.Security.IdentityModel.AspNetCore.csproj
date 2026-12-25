@@ -22,4 +22,15 @@
     <!-- Packing turns this into a dependency on the core package, with the version that both share. -->
     <ProjectReference Include="../ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
   </ItemGroup>
+
+  <!-- Packing would allow every later core package too. This one uses internal members of the core package, so it needs
+       exactly the version it was built with. NuGet has no setting for that, so this changes the version that packing
+       has read. build/Test-ReleasePackage.ps1 checks the result. -->
+  <Target Name="RequireTheSameCoreVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
 </Project>
