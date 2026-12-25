@@ -27,16 +27,27 @@ public static class TokenAuthenticationExtensions
         this IServiceCollection services,
         Action<TokenAuthenticationOptions> configure)
     {
-        // The settings are not read yet. Missing services and a second call have no effect yet.
-        if (services is null || services.Any(service => service.ServiceType == typeof(TokenAuthenticationHandler)))
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configure);
+        if (services.Any(service => service.ServiceType == typeof(TokenAuthenticationHandler)))
         {
-            return new AuthenticationBuilder(services ?? new ServiceCollection());
+            throw new InvalidOperationException($"{nameof(AddHouseTokenAuthentication)} was already called. Call it once.");
         }
+
+        // The validator is built before the app starts to listen, so a wrong setting stops the start.
+        services.AddOptions<TokenSchemeOptions>(TokenAuthenticationHandler.BearerScheme)
+            .Configure<IServiceProvider>((scheme, provider) =>
+            {
+                var settings = new TokenAuthenticationOptions();
+                configure(settings);
+                scheme.Validator = new TokenValidator(settings, provider.GetService<TimeProvider>());
+            })
+            .ValidateOnStart();
 
         services.AddAuthorization();
         return services
             .AddAuthentication(TokenAuthenticationHandler.BearerScheme)
-            .AddScheme<AuthenticationSchemeOptions, TokenAuthenticationHandler>(
+            .AddScheme<TokenSchemeOptions, TokenAuthenticationHandler>(
                 TokenAuthenticationHandler.BearerScheme,
                 configureOptions: null);
     }

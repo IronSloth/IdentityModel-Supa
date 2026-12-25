@@ -10,5 +10,6 @@ internal static class ChallengeWriter
     /// True when the request had a token that was refused, and false when it had no token.
     /// </param>
     /// <returns>The scheme, with <c>error="invalid_token"</c> when a token was refused.</returns>
-    internal static string WriteBearer(bool isTokenRefused) => string.Empty;
+    internal static string WriteBearer(bool isTokenRefused) =>
+        isTokenRefused ? "Bearer error=\"invalid_token\"" : "Bearer";
 }
