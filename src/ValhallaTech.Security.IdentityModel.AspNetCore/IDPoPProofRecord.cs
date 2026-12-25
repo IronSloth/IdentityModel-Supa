@@ -14,8 +14,14 @@ public interface IDPoPProofRecord
     /// Adds a proof if the record does not hold it yet. Looking and adding must be one atomic step for all copies of the API.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The method must be asynchronous all the way. It must never block its thread, for example with <c>Task.Wait</c> or
+    /// <c>Task.Result</c>, and it must pass <paramref name="ct"/> on to everything that it calls.
+    /// </para>
+    /// <para>
     /// Throw when the record cannot be reached. The API then answers 503, as it does when there is no answer within 2 seconds.
     /// The API's log then has only the type of the exception, so write anything else that you need to a log of your own.
+    /// </para>
     /// </remarks>
     /// <param name="proofId">
     /// Stands for one proof. It is a SHA-256 value as 43 base64url characters. Compare it exactly, letter case included.

@@ -8,7 +8,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.IdentityModel.Dpop;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -28,6 +27,8 @@ internal sealed class DPoPProofStep
     internal static readonly TimeSpan s_recordTimeLimit = TimeSpan.FromSeconds(2);
 
     private static readonly DpopProofValidator s_validator = new();
+    private static readonly long s_firstPossibleSecond = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long s_lastPossibleSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
     private readonly IDPoPProofRecord _record;
     private readonly TimeProvider _clock;
@@ -100,8 +101,8 @@ internal sealed class DPoPProofStep
 
     /// <summary>
     /// Checks in this order: the token's <c>cnf.jkt</c>, that there is exactly one <c>DPoP</c> header, the form of the
-    /// proof, the proof itself with the DPoP package, its age with <see cref="ProofAge"/>, and last the record of used
-    /// proofs. The first failure ends the step, so a refused proof is never recorded. The proof is also refused when
+    /// proof, the proof itself with the DPoP package, its age with <see cref="ProofAge"/>, its <c>exp</c> and <c>nbf</c> with
+    /// <see cref="LifetimeRule"/> when it has them, and last the record of used proofs. The first failure ends the step, so a refused proof is never recorded. The proof is also refused when
     /// <see cref="CryptoProviderFactory.Default"/> was changed after the app started.
     /// </summary>
     /// <param name="request">The request, with its method, address and <c>DPoP</c> headers.</param>
@@ -136,9 +137,7 @@ internal sealed class DPoPProofStep
             return RefuseProof($"The app changed {nameof(CryptoProviderFactory)} after it started, so no DPoP proof counts.");
         }
 
-        // The address that the caller used, without the query.
-        string addressText = UriHelper.BuildAbsolute(request.Scheme, request.Host, request.PathBase, request.Path);
-        if (!Uri.TryCreate(addressText, UriKind.Absolute, out Uri? address))
+        if (CallerAddress.Read(request) is not { } address)
         {
             return RefuseProof("The request has no address that a DPoP proof can name.");
         }
@@ -164,9 +163,21 @@ internal sealed class DPoPProofStep
             return RefuseProof("The DPoP proof's iat is not a whole number.");
         }
 
-        if (!ProofAge.IsRecent(DateTimeOffset.FromUnixTimeSeconds(issuedAt), _clock.GetUtcNow()))
+        DateTimeOffset now = _clock.GetUtcNow();
+        if (!ProofAge.IsRecent(DateTimeOffset.FromUnixTimeSeconds(issuedAt), now))
         {
             return RefuseProof("The DPoP proof is too old.");
+        }
+
+        // A proof needs neither of these, and the package does not check them. RFC 7519 defines both for every JWT.
+        if (!TryReadTime(claims, "exp", out DateTime? expires) || !TryReadTime(claims, "nbf", out DateTime? notBefore))
+        {
+            return RefuseProof("The DPoP proof has an exp or an nbf that is no time in whole seconds.");
+        }
+
+        if (!LifetimeRule.IsCurrent(notBefore, expires ?? DateTime.MaxValue, now))
+        {
+            return RefuseProof("The DPoP proof's exp has passed, or its nbf lies ahead.");
         }
 
         return await RecordAsync(MakeProofId(thumbprint, claims.GetProperty("jti").GetString()!), ct).ConfigureAwait(false);
@@ -212,6 +223,29 @@ internal sealed class DPoPProofStep
             // It is no text, or a text with half of a surrogate pair.
             return null;
         }
+    }
+
+    /// <summary>Reads a claim that holds a time in whole seconds. A missing claim gives null.</summary>
+    /// <returns>Whether the claim is missing or holds such a time.</returns>
+    private static bool TryReadTime(JsonElement claims, string name, out DateTime? time)
+    {
+        time = null;
+        if (!claims.TryGetProperty(name, out JsonElement value))
+        {
+            return true;
+        }
+
+        // The package has refused a proof whose exp or nbf is no number.
+        if (!value.TryGetInt64(out long seconds)
+            || seconds < s_firstPossibleSecond
+            || seconds > s_lastPossibleSecond)
+        {
+            return false;
+        }
+
+        time = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+
+        return true;
     }
 
     /// <summary>
