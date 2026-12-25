@@ -8,6 +8,10 @@ namespace ValhallaTech.Security.IdentityModel;
 /// Another issuer whose RSA-signed tokens the app accepts. Its keys count only for its own tokens, and only at 3072 bits
 /// or more.
 /// </summary>
+/// <remarks>
+/// Identify a user by <c>iss</c> together with <c>sub</c>, never by <c>sub</c> alone. Two issuers can use the same
+/// <c>sub</c> for different users.
+/// </remarks>
 public sealed class OutsideProvider
 {
     /// <summary>Names an outside provider and the one algorithm it signs with.</summary>
@@ -53,6 +57,11 @@ public sealed class OutsideProvider
     /// The exact <c>typ</c> of this provider's tokens, letter case included. Null, the default, means <c>at+jwt</c> or
     /// <c>application/at+jwt</c>. Empty text is refused.
     /// </summary>
+    /// <remarks>
+    /// Many issuers give <c>JWT</c> to every kind of token. With <c>JWT</c> here, other kinds of tokens with the same issuer
+    /// and audience, such as ID tokens, are accepted too. So give the API an audience of its own, which no other kind of
+    /// token has.
+    /// </remarks>
     public string? TokenType { get; set; }
 
     /// <summary>

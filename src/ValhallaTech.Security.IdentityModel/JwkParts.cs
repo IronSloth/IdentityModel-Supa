@@ -13,6 +13,8 @@ namespace ValhallaTech.Security.IdentityModel;
 internal static class JwkParts
 {
     private const int MinRsaBits = 3072;
+    private const int MinRsaExponent = 65537;
+    private const int MaxRsaExponentBits = 256;
 
     /// <summary>
     /// Gives the one house algorithm of the key's kind, or null when it has none. An EC key gets it from its curve. An
@@ -49,15 +51,24 @@ internal static class JwkParts
             : throw new CryptographicException("The coordinates have the wrong length.");
     });
 
-    /// <summary>Reads the public part of an RSA key of 3072 bits or more.</summary>
+    /// <summary>
+    /// Reads the public part of an RSA key of 3072 bits or more. FIPS 186-5 requires that its exponent is odd, above 2^16
+    /// and below 2^256.
+    /// </summary>
     internal static RSA ImportPublicRsa(JsonWebKey jwk) => Import(() =>
     {
         byte[] modulus = Decode(jwk.N);
+        if (modulus is not [not 0, ..] || ToNumber(modulus).GetBitLength() < MinRsaBits)
+        {
+            throw new CryptographicException("The key is too short.");
+        }
 
-        return modulus is [not 0, ..]
-            && new BigInteger(modulus, isUnsigned: true, isBigEndian: true).GetBitLength() >= MinRsaBits
-                ? RSA.Create(new RSAParameters { Modulus = modulus, Exponent = Decode(jwk.E) })
-                : throw new CryptographicException("The key is too short.");
+        byte[] exponent = Decode(jwk.E);
+        BigInteger number = ToNumber(exponent);
+
+        return !number.IsEven && number >= MinRsaExponent && number.GetBitLength() <= MaxRsaExponentBits
+            ? RSA.Create(new RSAParameters { Modulus = modulus, Exponent = exponent })
+            : throw new CryptographicException("The public exponent is not allowed.");
     });
 
     /// <summary>Reads the public part of an ML-DSA key.</summary>
@@ -82,6 +93,8 @@ internal static class JwkParts
 
     /// <summary>Decodes a part of a key. A missing part gives no bytes, which no import accepts.</summary>
     private static byte[] Decode(string? part) => Base64Url.DecodeFromChars(part);
+
+    private static BigInteger ToNumber(byte[] part) => new(part, isUnsigned: true, isBigEndian: true);
 
     private static TKey Import<TKey>(Func<TKey> import)
     {

@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.Net.Http.Headers;
 
 namespace ValhallaTech.Security.IdentityModel.AspNetCore;
@@ -25,6 +27,8 @@ internal sealed partial class TokenAuthenticationHandler(
 {
     /// <summary>The name of the scheme, in the app's services and in the <c>Authorization</c> header.</summary>
     internal const string BearerScheme = "Bearer";
+
+    private static readonly long s_lastPossibleSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
     /// <inheritdoc/>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -50,7 +54,7 @@ internal sealed partial class TokenAuthenticationHandler(
         }
 
         return result is { IsValid: true, Identity: { } identity }
-            ? AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name))
+            ? AuthenticateResult.Success(MakeTicket(identity))
             : AuthenticateResult.Fail(result.Error!); // Never null for a refused token.
     }
 
@@ -60,6 +64,20 @@ internal sealed partial class TokenAuthenticationHandler(
         AuthenticateResult result = await HandleAuthenticateOnceSafeAsync().ConfigureAwait(false);
         Response.StatusCode = StatusCodes.Status401Unauthorized;
         Response.Headers.Append(HeaderNames.WWWAuthenticate, ChallengeWriter.WriteBearer(result.Failure is not null));
+    }
+
+    /// <summary>
+    /// Makes a ticket that ends when the token does, so that ASP.NET Core can close a long connection then. An
+    /// <c>exp</c> after the last possible time gives the last possible second.
+    /// </summary>
+    private AuthenticationTicket MakeTicket(ClaimsIdentity identity)
+    {
+        // Every accepted token has one exp, which the check has already read as a whole number.
+        string expires = identity.FindFirst(claim => claim.Type == JwtRegisteredClaimNames.Exp)!.Value;
+        long seconds = Math.Min(long.Parse(expires, CultureInfo.InvariantCulture), s_lastPossibleSecond);
+        var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.FromUnixTimeSeconds(seconds) };
+
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), properties, Scheme.Name);
     }
 
     [LoggerMessage(

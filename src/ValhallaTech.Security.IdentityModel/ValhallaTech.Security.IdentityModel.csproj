@@ -2,6 +2,8 @@
   <PropertyGroup>
     <Description>Makes and checks signed and encrypted JSON Web Tokens with the ValhallaTech house algorithms.</Description>
     <PackageTags>jwt jws jwe jose es384 ml-dsa identitymodel</PackageTags>
+    <!-- Only for ValidTextEncoder, because the methods of .NET that it overrides take pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

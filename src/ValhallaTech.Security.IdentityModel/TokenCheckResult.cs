@@ -17,6 +17,17 @@ public sealed class TokenCheckResult
     /// The token's claims, with their names as they are in the token. Null when the token was refused, and never null when
     /// it was accepted.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A user is identified by <c>iss</c> together with <c>sub</c>, never by <c>sub</c> alone, because two issuers can use
+    /// the same <c>sub</c> for different users.
+    /// </para>
+    /// <para>
+    /// <see cref="ClaimsIdentity.Name"/> reads the claim <see cref="ClaimTypes.Name"/>, and role checks read the claims
+    /// <see cref="ClaimTypes.Role"/>. Both names are long addresses, so claims named <c>name</c>, <c>role</c> or
+    /// <c>roles</c> are not read there.
+    /// </para>
+    /// </remarks>
     public ClaimsIdentity? Identity { get; internal init; }
 
     /// <summary>

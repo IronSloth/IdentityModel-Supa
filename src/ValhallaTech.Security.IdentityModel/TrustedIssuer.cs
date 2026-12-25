@@ -53,7 +53,8 @@ internal sealed class TrustedIssuer
             return new TokenCheckResult { Error = "The keys of the token's issuer could not be read.", IssuerUnavailable = true };
         }
 
-        if (!keys.TryGetValue(token.Kid, out KeySettings? key))
+        // A JSON null gives null here. It counts as missing, and no key has an empty ID.
+        if (!keys.TryGetValue(token.Kid ?? string.Empty, out KeySettings? key))
         {
             return TokenCheckResult.Refused("The token's kid names no key of its issuer.");
         }

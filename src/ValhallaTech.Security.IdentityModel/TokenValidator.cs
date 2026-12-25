@@ -81,7 +81,8 @@ public sealed class TokenValidator
             return TokenCheckResult.Refused("The token's header or claims cannot be read.");
         }
 
-        return _issuers.TryGetValue(jwt.Issuer, out TrustedIssuer? issuer)
+        // A JSON null gives null here. It counts as missing, and no issuer has an empty name.
+        return _issuers.TryGetValue(jwt.Issuer ?? string.Empty, out TrustedIssuer? issuer)
             ? await issuer.CheckAsync(jwt, ct).ConfigureAwait(false)
             : TokenCheckResult.Refused("The token's issuer is not trusted.");
     }

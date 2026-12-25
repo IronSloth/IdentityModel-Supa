@@ -50,7 +50,7 @@ public abstract class SigningKey : TokenKey
     /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="algorithm"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The algorithm is not a house algorithm or does not match the key's curve, the key has no private part, or the key
-    /// ID is empty. The message names the value.
+    /// ID is empty or not valid Unicode text. The message names the value.
     /// </exception>
     public static SigningKey FromECDsa(ECDsa key, string algorithm = SigningAlgorithms.ES384, string? keyId = null)
     {
@@ -77,7 +77,8 @@ public abstract class SigningKey : TokenKey
     /// <returns>The signing key.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The key has another parameter set, which the message names, or it has no private part, or the key ID is empty.
+    /// The key has another parameter set, which the message names, or it has no private part, or the key ID is empty or not
+    /// valid Unicode text.
     /// </exception>
     public static SigningKey FromMLDsa(MLDsa key, string? keyId = null)
     {
@@ -98,7 +99,7 @@ public abstract class SigningKey : TokenKey
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The key is of another kind, such as a symmetric or RSA key, has another <c>alg</c> or <c>use</c>, has no private
-    /// part, or has an empty key ID. The message names the key or the value.
+    /// part, or has a key ID that is empty or not valid Unicode text. The message names the key or the value.
     /// </exception>
     /// <exception cref="PlatformNotSupportedException">
     /// <paramref name="key"/> needs ML-DSA, and the platform does not support it.

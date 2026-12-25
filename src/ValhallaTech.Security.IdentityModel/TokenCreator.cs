@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -20,8 +21,14 @@ public sealed class TokenCreator
     /// <summary>The text is encoded again and never shown in a web page, so only what JSON itself needs is escaped.</summary>
     private static readonly JsonWriterOptions s_writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    /// <summary>No object in a claim's value, at any depth, may have a name twice.</summary>
-    private static readonly JsonSerializerOptions s_claimOptions = new() { AllowDuplicateProperties = false };
+    /// <summary>
+    /// No object in a claim's value, at any depth, may have a name twice, and all text in it must be valid Unicode.
+    /// </summary>
+    private static readonly JsonSerializerOptions s_claimOptions = new()
+    {
+        AllowDuplicateProperties = false,
+        Encoder = new ValidTextEncoder(),
+    };
 
     private readonly string _issuer;
     private readonly SigningKey _key;
@@ -32,8 +39,8 @@ public sealed class TokenCreator
     /// <param name="timeProvider">The clock that sets the times in each token. Null means the system clock.</param>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The issuer or the signing key is missing, or the key's algorithm was not allowed by name. The message names the
-    /// setting or the algorithm.
+    /// The issuer or the signing key is missing, the issuer is not valid Unicode text, or the key's algorithm was not
+    /// allowed by name. The message names the setting or the algorithm.
     /// </exception>
     /// <exception cref="PlatformNotSupportedException">
     /// The signing key needs ML-DSA, and the platform does not support it. The message names the algorithm.
@@ -46,6 +53,7 @@ public sealed class TokenCreator
             throw new ArgumentException($"{nameof(TokenCreatorOptions.Issuer)} is required.", nameof(options));
         }
 
+        ThrowIfNotValidText(options.Issuer, nameof(TokenCreatorOptions.Issuer), nameof(options));
         _issuer = options.Issuer;
         _key = options.SigningKey
             ?? throw new ArgumentException($"{nameof(TokenCreatorOptions.SigningKey)} is required.", nameof(options));
@@ -77,8 +85,8 @@ public sealed class TokenCreator
     /// <returns>The token in its compact form. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The audience is missing, or the subject, the lifetime, the token type or a claim is not allowed. The message names
-    /// it, and no token is made.
+    /// The audience is missing, the subject, the lifetime, the token type or a claim is not allowed, or a text is not valid
+    /// Unicode. The message names it, and no token is made.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public async Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default)
@@ -112,6 +120,11 @@ public sealed class TokenCreator
             throw NewClaimError(name, "is not allowed here, because another setting or the clock decides it");
         }
 
+        if (!Utf16.IsValid(name))
+        {
+            throw NewClaimError(name, "has a name that is not valid Unicode text");
+        }
+
         JsonElement json;
         try
         {
@@ -119,7 +132,10 @@ public sealed class TokenCreator
         }
         catch (Exception e) when (e is NotSupportedException or JsonException or ArgumentException)
         {
-            throw NewClaimError(name, "cannot be written as JSON, or has a name twice in one object", e);
+            throw NewClaimError(
+                name,
+                "cannot be written as JSON, has a name twice in one object, or holds text that is not valid Unicode",
+                e);
         }
 
         if (name is "nbf")
@@ -144,6 +160,14 @@ public sealed class TokenCreator
         json.WriteTo(writer);
     }
 
+    private static void ThrowIfNotValidText(string? text, string setting, string parameter)
+    {
+        if (!Utf16.IsValid(text))
+        {
+            throw new ArgumentException($"{setting} must be valid Unicode text.", parameter);
+        }
+    }
+
     private static ArgumentException NewClaimError(string name, string problem, Exception? cause = null) =>
         new($"The claim {name} {problem}.", cause);
 
@@ -154,6 +178,7 @@ public sealed class TokenCreator
             throw new ArgumentException($"{nameof(TokenDescription.TokenType)} must not be empty.", nameof(token));
         }
 
+        ThrowIfNotValidText(token.TokenType, nameof(TokenDescription.TokenType), nameof(token));
         writer.WriteString("alg", _key.Algorithm);
         writer.WriteString("kid", _key.KeyId);
         writer.WriteString("typ", token.TokenType);
@@ -172,6 +197,9 @@ public sealed class TokenCreator
                 $"{nameof(TokenDescription.Subject)} must not be blank. Null leaves sub out.",
                 nameof(token));
         }
+
+        ThrowIfNotValidText(token.Audience, nameof(TokenDescription.Audience), nameof(token));
+        ThrowIfNotValidText(token.Subject, nameof(TokenDescription.Subject), nameof(token));
 
         long issuedAt = _clock.GetUtcNow().ToUnixTimeSeconds();
         long lifetime = (token.Lifetime ?? s_defaultLifetime).Ticks / TimeSpan.TicksPerSecond;

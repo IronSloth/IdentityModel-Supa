@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
@@ -19,12 +20,19 @@ internal sealed class LocalSigningKey : SigningKey
     /// <param name="algorithm">The one house algorithm of the key.</param>
     /// <param name="keyId">The key ID. Null means the key's RFC 7638 thumbprint.</param>
     /// <param name="ownedKey">What to dispose with this key, or null when the key stays the app's own.</param>
-    /// <exception cref="ArgumentException">The key ID is empty, or the key has no private part.</exception>
+    /// <exception cref="ArgumentException">
+    /// The key ID is empty or not valid Unicode text, or the key has no private part.
+    /// </exception>
     internal LocalSigningKey(AsymmetricSecurityKey key, string algorithm, string? keyId, IDisposable? ownedKey)
     {
         if (keyId is "")
         {
             throw new ArgumentException("The key ID must not be empty.", nameof(keyId));
+        }
+
+        if (!Utf16.IsValid(keyId))
+        {
+            throw new ArgumentException("The key ID must be valid Unicode text.", nameof(keyId));
         }
 
         _key = key;
