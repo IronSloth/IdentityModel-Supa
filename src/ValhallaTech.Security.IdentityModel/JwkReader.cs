@@ -104,25 +104,7 @@ internal static class JwkReader
     }
 
     /// <summary>Gives the entry's key ID, or empty text when it has none that is text.</summary>
-    private static string ReadKeyId(JsonElement entry)
-    {
-        if (entry.ValueKind is not JsonValueKind.Object
-            || !entry.TryGetProperty("kid", out JsonElement keyId)
-            || keyId.ValueKind is not JsonValueKind.String)
-        {
-            return string.Empty;
-        }
-
-        try
-        {
-            return keyId.GetString() ?? string.Empty;
-        }
-        catch (InvalidOperationException)
-        {
-            // Half of a surrogate pair is not text.
-            return string.Empty;
-        }
-    }
+    private static string ReadKeyId(JsonElement entry) => StrictJson.ReadText(entry, "kid") ?? string.Empty;
 
     /// <summary>
     /// Reads one entry of a published set, or gives null when it cannot be read. A <see cref="JsonWebKey"/> does not tell

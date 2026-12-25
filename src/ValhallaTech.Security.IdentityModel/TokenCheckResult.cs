@@ -43,6 +43,12 @@ public sealed class TokenCheckResult
     public bool IssuerUnavailable { get; internal init; }
 
     /// <summary>
+    /// The trusted issuer whose rules checked the token. Null when the check ended before it reached one. An encrypted
+    /// token shows its issuer nowhere else.
+    /// </summary>
+    internal string? Issuer { get; set; }
+
+    /// <summary>
     /// The number of the read that <see cref="IssuerUnavailable"/> is about. Checks that run at the same time can end in any
     /// order, and the result with the lower number is the older news about the issuer.
     /// </summary>

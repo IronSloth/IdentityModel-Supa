@@ -27,6 +27,9 @@ public sealed class TokenCreator
     private readonly string _issuer;
     private readonly SigningKey _key;
     private readonly TimeProvider _clock;
+    private readonly bool _allowES512;
+    private readonly bool _allowMLDsa;
+    private readonly bool _isMLDsaSupported;
 
     /// <summary>Checks the settings and copies them, so a later change to them has no effect.</summary>
     /// <param name="options">The settings. Must not be null.</param>
@@ -34,7 +37,8 @@ public sealed class TokenCreator
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The issuer or the signing key is missing, the issuer is not valid Unicode text, or the key's algorithm was not
-    /// allowed by name. The message names the setting or the algorithm.
+    /// allowed by name. The message names the setting or the algorithm. The algorithm of an <see cref="OpenBaoSigningKey"/>
+    /// is checked for each token instead.
     /// </exception>
     /// <exception cref="PlatformNotSupportedException">
     /// The signing key needs ML-DSA, and the platform does not support it. The message names the algorithm.
@@ -53,23 +57,14 @@ public sealed class TokenCreator
             ?? throw new ArgumentException($"{nameof(TokenCreatorOptions.SigningKey)} is required.", nameof(options));
         _clock = timeProvider ?? TimeProvider.System;
 
-        if (_key.Algorithm == SigningAlgorithms.ES512 && !options.AllowES512)
-        {
-            throw new ArgumentException(
-                $"A signing key for {_key.Algorithm} needs {nameof(TokenCreatorOptions.AllowES512)}.",
-                nameof(options));
-        }
+        _allowES512 = options.AllowES512;
+        _allowMLDsa = options.AllowMLDsa;
+        _isMLDsaSupported = options.MLDsaIsSupported;
 
-        if (MLDsaAlgorithms.WithName(_key.Algorithm) is not null)
+        // Nobody knows the algorithm of a key in OpenBao before the key was read.
+        if (_key is not OpenBaoSigningKey)
         {
-            if (!options.AllowMLDsa)
-            {
-                throw new ArgumentException(
-                    $"A signing key for {_key.Algorithm} needs {nameof(TokenCreatorOptions.AllowMLDsa)}.",
-                    nameof(options));
-            }
-
-            MLDsaAlgorithms.ThrowIfNotSupported(_key.Algorithm, options.MLDsaIsSupported);
+            ThrowIfNotAllowed(_key.Algorithm, nameof(options));
         }
     }
 
@@ -79,8 +74,14 @@ public sealed class TokenCreator
     /// <returns>The token in its compact form. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed. The
-    /// message names it, and no token is made.
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// The key is in OpenBao and needs ML-DSA, and the platform does not support it. The message names the algorithm.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public async Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default)
@@ -88,10 +89,46 @@ public sealed class TokenCreator
         ArgumentNullException.ThrowIfNull(token);
         ct.ThrowIfCancellationRequested();
 
-        string content = $"{EncodeJson(writer => WriteHeader(writer, token))}.{EncodeJson(writer => WriteClaims(writer, token))}";
-        byte[] signature = await _key.SignAsync(Encoding.ASCII.GetBytes(content), ct).ConfigureAwait(false);
+        string claims = EncodeJson(writer => WriteClaims(writer, token));
+        (byte[] content, byte[] signature) = await _key.SignAsync(WriteContent, ct).ConfigureAwait(false);
 
-        return $"{content}.{Base64Url.EncodeToString(signature)}";
+        return $"{Encoding.ASCII.GetString(content)}.{Base64Url.EncodeToString(signature)}";
+
+        byte[] WriteContent(string algorithm, string keyId)
+        {
+            ThrowIfNotAllowed(algorithm);
+            string header = EncodeJson(writer => WriteHeader(writer, token, algorithm, keyId));
+
+            return Encoding.ASCII.GetBytes($"{header}.{claims}");
+        }
+    }
+
+    /// <summary>Makes a signed token and encrypts it for one API.</summary>
+    /// <param name="token">What the token says. Must not be null. The rules of <see cref="CreateSignedAsync"/> apply.</param>
+    /// <param name="recipient">The public key of the API that the token is for. Must not be null.</param>
+    /// <param name="ct">Cancels the work. No token is made then.</param>
+    /// <returns>The encrypted token in its compact form, with the signed token inside. Never null.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="recipient"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// The key is in OpenBao and needs ML-DSA, and the platform does not support it. The message names the algorithm.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
+    public async Task<string> CreateEncryptedAsync(
+        TokenDescription token,
+        EncryptionKey recipient,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(recipient);
+
+        return recipient.Encrypt(await CreateSignedAsync(token, ct).ConfigureAwait(false));
     }
 
     private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)
@@ -167,7 +204,7 @@ public sealed class TokenCreator
     private static ArgumentException NewClaimError(string name, string problem, Exception? cause = null) =>
         new($"The claim {name} {problem}.", cause);
 
-    private void WriteHeader(Utf8JsonWriter writer, TokenDescription token)
+    private static void WriteHeader(Utf8JsonWriter writer, TokenDescription token, string algorithm, string keyId)
     {
         if (string.IsNullOrWhiteSpace(token.TokenType))
         {
@@ -175,9 +212,27 @@ public sealed class TokenCreator
         }
 
         ThrowIfNotValidText(token.TokenType, nameof(TokenDescription.TokenType), nameof(token));
-        writer.WriteString("alg", _key.Algorithm);
-        writer.WriteString("kid", _key.KeyId);
+        writer.WriteString("alg", algorithm);
+        writer.WriteString("kid", keyId);
         writer.WriteString("typ", token.TokenType);
+    }
+
+    /// <summary>Stops when the app did not allow the key's algorithm by name, or the platform does not support it.</summary>
+    /// <param name="algorithm">The algorithm of the key.</param>
+    /// <param name="parameter">The parameter that the error names, or null when the caller has none for it.</param>
+    private void ThrowIfNotAllowed(string algorithm, string? parameter = null)
+    {
+        bool isMLDsa = MLDsaAlgorithms.WithName(algorithm) is not null;
+        if ((isMLDsa && !_allowMLDsa) || (algorithm == SigningAlgorithms.ES512 && !_allowES512))
+        {
+            string choice = isMLDsa ? nameof(TokenCreatorOptions.AllowMLDsa) : nameof(TokenCreatorOptions.AllowES512);
+            throw new ArgumentException($"A signing key for {algorithm} needs {choice}.", parameter);
+        }
+
+        if (isMLDsa)
+        {
+            MLDsaAlgorithms.ThrowIfNotSupported(algorithm, _isMLDsaSupported);
+        }
     }
 
     private void WriteClaims(Utf8JsonWriter writer, TokenDescription token)

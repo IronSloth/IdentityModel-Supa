@@ -7,8 +7,8 @@ using Microsoft.IdentityModel.Tokens;
 namespace ValhallaTech.Security.IdentityModel;
 
 /// <summary>
-/// Reads the parts of a JSON Web Key. When the parts do not make a key, every import here throws a
-/// <see cref="CryptographicException"/>, on every platform.
+/// Reads the parts of a JSON Web Key, and gets them from a public key in another form. When the parts or the text do not
+/// make a key, every import here throws a <see cref="CryptographicException"/>, on every platform.
 /// </summary>
 internal static class JwkParts
 {
@@ -52,6 +52,52 @@ internal static class JwkParts
     });
 
     /// <summary>
+    /// Says why a key is not one for encrypted tokens, apart from its coordinates and its private part. Null means that it
+    /// is one.
+    /// </summary>
+    internal static string? FindEncryptionProblem(JsonWebKey jwk)
+    {
+        if (jwk.Kty != JsonWebAlgorithmsKeyTypes.EllipticCurve
+            || jwk.Crv != P384Point.CurveName
+            || jwk.Alg != HouseEncryption.Algorithm)
+        {
+            return $"only a key on {P384Point.CurveName} for {HouseEncryption.Algorithm} counts";
+        }
+
+        return jwk.Use is null or JsonWebKeyUseNames.Enc
+            && (jwk.KeyOps.Count == 0 || jwk.KeyOps.Contains("deriveKey") || jwk.KeyOps.Contains("deriveBits"))
+                ? null
+                : $"its use '{jwk.Use}' or its key_ops do not allow key agreement";
+    }
+
+    /// <summary>Reads the public part of a P-384 key for encrypted tokens.</summary>
+    internal static ECPoint ReadP384Point(JsonWebKey jwk) => Import(() =>
+    {
+        var point = new ECPoint { X = Decode(jwk.X), Y = Decode(jwk.Y) };
+
+        return P384Point.IsOnCurve(point.X, point.Y)
+            ? point
+            : throw new CryptographicException("The coordinates are not a point on the curve.");
+    });
+
+    /// <summary>Reads a P-384 key for encrypted tokens with its private part.</summary>
+    internal static ECDiffieHellman ImportECDiffieHellman(JsonWebKey jwk) => Import(() =>
+    {
+        ECPoint point = ReadP384Point(jwk);
+        byte[] privatePart = Decode(jwk.D);
+        try
+        {
+            // .NET refuses a private part that is missing or not as long as a coordinate.
+            return ECDiffieHellman.Create(
+                new ECParameters { Curve = ECCurve.NamedCurves.nistP384, Q = point, D = privatePart });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privatePart);
+        }
+    });
+
+    /// <summary>
     /// Reads the public part of an RSA key of 3072 bits or more. FIPS 186-5 requires that its exponent is odd, above 2^16
     /// and below 2^256.
     /// </summary>
@@ -86,6 +132,37 @@ internal static class JwkParts
 
         key.Dispose();
         throw new CryptographicException("The public part does not belong to the private part.");
+    });
+
+    /// <summary>Gets the parts of a public EC key from PEM text. The key must be on the curve of the algorithm.</summary>
+    internal static JsonWebKey ReadPublicPem(string pem, EcAlgorithm algorithm) => Import(() =>
+    {
+        using var key = ECDsa.Create();
+        key.ImportFromPem(pem);
+        ECParameters parameters = key.ExportParameters(includePrivateParameters: false);
+
+        return pem.AsSpan()[PemEncoding.Find(pem).Label] is "PUBLIC KEY" && algorithm.IsOn(parameters.Curve)
+            ? new JsonWebKey
+            {
+                Kty = JsonWebAlgorithmsKeyTypes.EllipticCurve,
+                Crv = algorithm.CurveName,
+                X = Encode(parameters.Q.X),
+                Y = Encode(parameters.Q.Y),
+            }
+            : throw new CryptographicException("The text is not a public key on the right curve.");
+    });
+
+    /// <summary>
+    /// Gets the parts of a public ML-DSA key from base64 text. Any bytes of the right length are such a key, so this also
+    /// works on a platform without ML-DSA.
+    /// </summary>
+    internal static JsonWebKey ReadPublicMLDsa(string base64, string algorithm) => Import(() =>
+    {
+        byte[] key = Convert.FromBase64String(base64);
+
+        return key.Length == MLDsaAlgorithms.WithName(algorithm)?.PublicKeySizeInBytes
+            ? new JsonWebKey { Kty = JsonWebAlgorithmsKeyTypes.Akp, Alg = algorithm, Pub = Encode(key) }
+            : throw new CryptographicException("The key has the wrong length.");
     });
 
     /// <summary>Encodes a part of a key as base64url. Null gives empty text.</summary>

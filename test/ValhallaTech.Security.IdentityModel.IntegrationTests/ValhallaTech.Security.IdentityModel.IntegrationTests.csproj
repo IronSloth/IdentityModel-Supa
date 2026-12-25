@@ -40,6 +40,8 @@
   <ItemGroup>
     <!-- Tells the tests where the Node helper is. -->
     <AssemblyMetadata Include="InteropDirectory" Value="$([System.IO.Path]::GetFullPath('$(InteropDirectory)'))" />
+    <!-- Tells the tests where the version and the hashes of OpenBao are. -->
+    <AssemblyMetadata Include="OpenBaoDirectory" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../openbao/'))" />
   </ItemGroup>
 
   <!-- Installs the packages of the Node helper. npm writes the output file last, so a failed install runs again. -->

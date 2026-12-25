@@ -1,7 +1,6 @@
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
-using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
@@ -25,16 +24,7 @@ internal sealed class LocalSigningKey : SigningKey
     /// </exception>
     internal LocalSigningKey(AsymmetricSecurityKey key, string algorithm, string? keyId, IDisposable? ownedKey)
     {
-        if (keyId is "")
-        {
-            throw new ArgumentException("The key ID must not be empty.", nameof(keyId));
-        }
-
-        if (!Utf16.IsValid(keyId))
-        {
-            throw new ArgumentException("The key ID must be valid Unicode text.", nameof(keyId));
-        }
-
+        ThrowIfNotKeyId(keyId);
         _key = key;
         _ownedKey = ownedKey;
         Algorithm = algorithm;
@@ -79,10 +69,13 @@ internal sealed class LocalSigningKey : SigningKey
     }
 
     /// <inheritdoc/>
-    internal override ValueTask<byte[]> SignAsync(byte[] data, CancellationToken ct)
+    internal override ValueTask<(byte[] Data, byte[] Signature)> SignAsync(
+        Func<string, string, byte[]> writeData,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(_signer.Sign(data));
+        byte[] data = writeData(Algorithm, KeyId);
+        return ValueTask.FromResult((data, _signer.Sign(data)));
     }
 
     /// <inheritdoc/>

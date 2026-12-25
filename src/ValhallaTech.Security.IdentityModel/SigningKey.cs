@@ -59,9 +59,7 @@ public abstract class SigningKey : TokenKey
         EcAlgorithm ec = EcAlgorithm.WithName(algorithm)
             ?? throw new ArgumentException($"'{algorithm}' is not a house algorithm for an ECDSA key.", nameof(algorithm));
 
-        // Another curve can have the same size, so the curve's own identifier decides.
-        ECCurve curve = key.ExportParameters(includePrivateParameters: false).Curve;
-        if (!curve.IsNamed || curve.Oid.Value != ec.Curve.Oid.Value)
+        if (!ec.IsOn(key.ExportParameters(includePrivateParameters: false).Curve))
         {
             throw new ArgumentException($"{algorithm} needs a key on {ec.CurveName}.", nameof(key));
         }
@@ -138,7 +136,22 @@ public abstract class SigningKey : TokenKey
     /// <param name="data">The data to sign.</param>
     /// <param name="ct">Cancels the work.</param>
     /// <returns>The signature, as a signed token holds it.</returns>
-    internal abstract ValueTask<byte[]> SignAsync(byte[] data, CancellationToken ct);
+    internal async ValueTask<byte[]> SignAsync(byte[] data, CancellationToken ct) =>
+        (await SignAsync((_, _) => data, ct).ConfigureAwait(false)).Signature;
+
+    /// <summary>
+    /// Signs data that names the key, as the header of a token does. A key in OpenBao can get a new version at any time, so
+    /// the key says here which version signs.
+    /// </summary>
+    /// <param name="writeData">
+    /// Writes the data for the algorithm and the key ID that it gets, in this order. It is called again when another
+    /// version has to sign.
+    /// </param>
+    /// <param name="ct">Cancels the work.</param>
+    /// <returns>The data as it was signed, and its signature as a signed token holds it.</returns>
+    internal abstract ValueTask<(byte[] Data, byte[] Signature)> SignAsync(
+        Func<string, string, byte[]> writeData,
+        CancellationToken ct);
 
     private static LocalSigningKey Own(ECDsa key, string algorithm, string? keyId) =>
         new(new ECDsaSecurityKey(key), algorithm, keyId, ownedKey: key);

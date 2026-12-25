@@ -71,6 +71,20 @@ public class TokenValidatorOptions
     public ICollection<JsonWebKey> IssuerKeys { get; } = [];
 
     /// <summary>
+    /// The app's own keys that open encrypted tokens. Empty by default, and never null. While it is empty, every encrypted
+    /// token is refused. No two keys may have the same key ID. The keys stay the app's to dispose.
+    /// </summary>
+    /// <remarks>
+    /// <para>Signed tokens that are not encrypted are still accepted when this holds a key.</para>
+    /// <para>
+    /// To change a key, add the new one beside the old one and restart the app. Then switch the senders to the new key.
+    /// Remove the old one after the last token made for it has ended.
+    /// </para>
+    /// <para>Decryption needs a key pair of its own. Never use the key pair of a signing key here.</para>
+    /// </remarks>
+    public ICollection<DecryptionKey> DecryptionKeys { get; } = [];
+
+    /// <summary>
     /// The <c>https</c> address of the metadata document of <see cref="Issuer"/>. Null, the default, means the issuer
     /// followed by <c>/.well-known/openid-configuration</c>.
     /// </summary>
