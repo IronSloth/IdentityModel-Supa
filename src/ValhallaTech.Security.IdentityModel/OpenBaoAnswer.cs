@@ -1,0 +1,72 @@
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.IdentityModel.Tokens;
+
+namespace ValhallaTech.Security.IdentityModel;
+
+/// <summary>
+/// Reads what OpenBao's transit secrets engine answers to the two requests that the library sends: read a key, and sign.
+/// It sends nothing itself.
+/// </summary>
+internal static class OpenBaoAnswer
+{
+    /// <summary>
+    /// Reads the answer to a request for a key. The key counts when its <c>type</c> is <c>ecdsa-p384</c>,
+    /// <c>ecdsa-p521</c>, <c>mldsa-65</c> or <c>mldsa-87</c>, every version in the answer has a public key of that kind,
+    /// and the latest version is among them.
+    /// </summary>
+    /// <param name="answer">The JSON text that OpenBao sent. Any text is allowed.</param>
+    /// <param name="key">The public details of the key, or null when the key does not count.</param>
+    /// <param name="error">
+    /// What is wrong, without the key's name, which the caller adds. Null when the key counts.
+    /// </param>
+    /// <returns>Whether the key counts.</returns>
+    internal static bool TryReadKey(
+        string answer,
+        [NotNullWhen(true)] out OpenBaoKeyDetails? key,
+        [NotNullWhen(false)] out string? error)
+    {
+        key = null;
+        error = string.Empty;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the answer to a request for a signature with <c>marshaling_algorithm=jws</c>. OpenBao writes the signature as
+    /// <c>vault:v</c>, the key version, a colon, and base64url text without padding.
+    /// </summary>
+    /// <param name="answer">The JSON text that OpenBao sent. Any text is allowed.</param>
+    /// <param name="algorithm">
+    /// The house algorithm of the key. It decides the length of the signature: 96 bytes for <c>ES384</c>, 132 for
+    /// <c>ES512</c>, 3,309 for <c>ML-DSA-65</c> and 4,627 for <c>ML-DSA-87</c>.
+    /// </param>
+    /// <param name="version">The key version that was asked to sign. The answer must be from the same one.</param>
+    /// <param name="signature">
+    /// The signature as a signed token holds it, or null when the answer has another form, version or length.
+    /// </param>
+    /// <param name="error">What is wrong, without any text from the answer, or null when the signature is right.</param>
+    /// <returns>Whether the answer holds a signature of the right form, version and length.</returns>
+    internal static bool TryReadSignature(
+        string answer,
+        string algorithm,
+        int version,
+        [NotNullWhen(true)] out byte[]? signature,
+        [NotNullWhen(false)] out string? error)
+    {
+        signature = null;
+        error = string.Empty;
+        return false;
+    }
+}
+
+/// <summary>What the library keeps about a key in OpenBao. All of it is public.</summary>
+/// <param name="Algorithm">The one house algorithm that the key counts for.</param>
+/// <param name="LatestVersion">The version that signs. <paramref name="PublicKeys"/> holds it.</param>
+/// <param name="PublicKeys">
+/// The public key of each version that OpenBao gave, by version. Each has its RFC 7638 thumbprint as <c>kid</c>, and its
+/// <c>alg</c> and <c>use</c>.
+/// </param>
+internal sealed record OpenBaoKeyDetails(
+    string Algorithm,
+    int LatestVersion,
+    IReadOnlyDictionary<int, JsonWebKey> PublicKeys);

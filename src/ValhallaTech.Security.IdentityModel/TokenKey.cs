@@ -16,6 +16,9 @@ public abstract class TokenKey : IDisposable
     }
 
     /// <summary>The one algorithm that this key counts for, such as <c>ES384</c>. Never null.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// The key is an <see cref="OpenBaoSigningKey"/> that has not been read from OpenBao yet.
+    /// </exception>
     public abstract string Algorithm { get; }
 
     /// <summary>The key ID, written as <c>kid</c>. Never empty.</summary>
