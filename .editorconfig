@@ -1,4 +1,4 @@
-# Code style and naming rules, checked on every build. No rule is turned off here.
+# Code style and naming rules, checked on every build. The one rule turned off here is CA1707, in test files only.
 root = true
 
 [*]
@@ -85,3 +85,8 @@ dotnet_naming_style.i_pascal_case_style.required_prefix = I
 dotnet_naming_style.i_pascal_case_style.capitalization = pascal_case
 dotnet_naming_style.t_pascal_case_style.required_prefix = T
 dotnet_naming_style.t_pascal_case_style.capitalization = pascal_case
+
+# ---- Tests ----
+# Test names have underscores, such as Should_ReturnFalse_When_PasswordIsShort.
+[test/**/*Tests.cs]
+dotnet_diagnostic.CA1707.severity = none

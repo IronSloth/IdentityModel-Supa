@@ -3,4 +3,9 @@
     <Project Path="src/ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
     <Project Path="src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
   </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/ValhallaTech.Security.IdentityModel.Tests/ValhallaTech.Security.IdentityModel.Tests.csproj" />
+    <Project Path="test/ValhallaTech.Security.IdentityModel.AspNetCore.Tests/ValhallaTech.Security.IdentityModel.AspNetCore.Tests.csproj" />
+    <Project Path="test/ValhallaTech.Security.IdentityModel.IntegrationTests/ValhallaTech.Security.IdentityModel.IntegrationTests.csproj" />
+  </Folder>
 </Solution>
