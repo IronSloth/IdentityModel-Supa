@@ -1,0 +1,33 @@
+using System.Security.Claims;
+
+namespace ValhallaTech.Security.IdentityModel;
+
+/// <summary>The answer of <see cref="TokenValidator.CheckAsync"/> for one token.</summary>
+public sealed class TokenCheckResult
+{
+    /// <summary>Limits new results to this library.</summary>
+    internal TokenCheckResult()
+    {
+    }
+
+    /// <summary>Whether the token passed every check.</summary>
+    public bool IsValid { get; internal init; }
+
+    /// <summary>
+    /// The token's claims, with their names as they are in the token. Null when the token was refused, and never null when
+    /// it was accepted.
+    /// </summary>
+    public ClaimsIdentity? Identity { get; internal init; }
+
+    /// <summary>
+    /// Why the token was refused, for the app's own log. It never holds a claim's value. Null when the token was accepted,
+    /// and never null when it was refused.
+    /// </summary>
+    public string? Error { get; internal init; }
+
+    /// <summary>
+    /// Whether the last read of the issuer's keys failed. It can be true for an accepted token too, while keys that were
+    /// read earlier still count.
+    /// </summary>
+    public bool IssuerUnavailable { get; internal init; }
+}

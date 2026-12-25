@@ -1,0 +1,52 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.IdentityModel.Tokens;
+
+namespace ValhallaTech.Security.IdentityModel;
+
+/// <summary>
+/// Another issuer whose RSA-signed tokens the app accepts. Its keys count only for its own tokens, and only at 3072 bits
+/// or more.
+/// </summary>
+public sealed class OutsideProvider
+{
+    /// <summary>Names an outside provider and the one algorithm it signs with.</summary>
+    /// <param name="issuer">
+    /// The provider's issuer, exactly as its tokens write it in <c>iss</c>. Must not be null or blank.
+    /// </param>
+    /// <param name="algorithm"><c>RS256</c> or <c>PS256</c>. Must not be null.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="issuer"/> or <paramref name="algorithm"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="issuer"/> is blank, or <paramref name="algorithm"/> is not <c>RS256</c> or <c>PS256</c>. The
+    /// message names the value.
+    /// </exception>
+    public OutsideProvider(string issuer, string algorithm)
+    {
+        Issuer = issuer;
+        Algorithm = algorithm;
+    }
+
+    /// <summary>The provider's issuer. Never null.</summary>
+    public string Issuer { get; }
+
+    /// <summary>The one algorithm that counts for this provider, <c>RS256</c> or <c>PS256</c>. Never null.</summary>
+    public string Algorithm { get; }
+
+    /// <summary>
+    /// The exact <c>typ</c> of this provider's tokens, letter case included. Null, the default, means <c>at+jwt</c> or
+    /// <c>application/at+jwt</c>. Empty text is refused.
+    /// </summary>
+    public string? TokenType { get; set; }
+
+    /// <summary>
+    /// The provider's public keys, when the app has them. Empty by default, and never null. When it holds a key, the
+    /// provider is never contacted, and <see cref="MetadataAddress"/> must be null.
+    /// </summary>
+    public ICollection<JsonWebKey> Keys { get; } = [];
+
+    /// <summary>
+    /// The <c>https</c> address of the provider's metadata document. Null, the default, means the issuer followed by
+    /// <c>/.well-known/openid-configuration</c>.
+    /// </summary>
+    public string? MetadataAddress { get; set; }
+}
