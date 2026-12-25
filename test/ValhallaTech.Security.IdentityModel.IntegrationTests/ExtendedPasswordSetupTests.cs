@@ -58,7 +58,7 @@ public class ExtendedPasswordSetupTests
         IdentityResult result = await CreateUserAsync(app, "aaaa");
 
         GetPasswordOptions(app).RequiredLength.Should().Be(20);
-        result.Errors.Select(error => error.Code).Should().Contain("PasswordTooShort", TooManyRepeats);
+        result.Errors.Select(error => error.Code).Should().Contain(["PasswordTooShort", TooManyRepeats]);
     }
 
     /// <summary>The startup check covers a setting that the app changes after the step.</summary>
@@ -154,6 +154,89 @@ public class ExtendedPasswordSetupTests
         MessageOf(result).Should().Be(DefaultMessage);
     }
 
+    /// <summary>The check refuses to run when the user manager holds settings without the extended rules.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Should_ThrowFromTheCheck_When_UserManagerHoldsPlainSettings(bool replaceWhileRunning)
+    {
+        await using WebApplication app = await StartAsync(builder =>
+        {
+            builder.AddExtendedPasswordRules(SetRules);
+            if (!replaceWhileRunning)
+            {
+                builder.Services.AddSingleton(Options.Create(new IdentityOptions()));
+            }
+        });
+        if (replaceWhileRunning)
+        {
+            app.Services.GetRequiredService<IOptions<IdentityOptions>>().Value.Password = new PasswordOptions();
+        }
+
+        Func<Task> act = () => CreateUserAsync(app, "aaaa");
+
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*ExtendedPasswordOptions*");
+    }
+
+    /// <summary>Every user type of the app gets the check once, whichever types the step was used for.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Should_ReportEachErrorOnceForEveryUserType_When_StepIsUsedForOneOrTwo(bool useForSecondType)
+    {
+        await using WebApplication app = await StartAsync(builder =>
+        {
+            builder.AddExtendedPasswordRules(SetRules);
+            IdentityBuilder second = AddUserType<SecondUser>(builder.Services);
+            AddUserType<DerivedUser>(builder.Services);
+            if (useForSecondType)
+            {
+                second.AddExtendedPasswordRules(SetRules);
+            }
+        });
+
+        IdentityResult[] results =
+        [
+            await CreateUserAsync(app, "aaaa"),
+            await CreateUserAsync(app, "aaaa", new SecondUser()),
+            await CreateUserAsync(app, "aaaa", new DerivedUser()),
+        ];
+
+        results.Should().AllSatisfy(
+            result => result.Errors.Should().ContainSingle(error => error.Code == TooManyRepeats));
+    }
+
+    /// <summary>The app does not start when its settings are of a class that the step cannot extend.</summary>
+    [Fact]
+    public async Task Should_NotStart_When_AppHasItsOwnSettingsClass()
+    {
+        Func<Task> act = () => StartAndStopAsync(builder =>
+        {
+            builder.Services.Configure<IdentityOptions>(options => options.Password = new OwnPasswordOptions());
+            builder.AddExtendedPasswordRules(SetRules);
+        });
+
+        await act.Should().ThrowAsync<OptionsValidationException>()
+            .WithMessage("*OwnPasswordOptions*erive*ExtendedPasswordOptions*");
+    }
+
+    /// <summary>ASP.NET Core Identity's own check stays when the step runs before <c>AddIdentityCore</c>.</summary>
+    [Fact]
+    public async Task Should_KeepTheCheckOfIdentity_When_StepRunsOnAHandMadeBuilderFirst()
+    {
+        await using WebApplication app = await RazorPageHost.StartAsync(
+            TestContext.Current.CancellationToken,
+            services =>
+            {
+                new IdentityBuilder(typeof(IdentityUser), services).AddExtendedPasswordRules(SetRules);
+                AddUserType<IdentityUser>(services);
+            });
+
+        IdentityResult result = await CreateUserAsync(app, "aaaa");
+
+        result.Errors.Select(error => error.Code).Should().Contain(["PasswordTooShort", TooManyRepeats]);
+    }
+
     private static void SetRules(ExtendedPasswordOptions options)
     {
         options.RequiredLength = 8;
@@ -195,22 +278,27 @@ public class ExtendedPasswordSetupTests
     private static Task<WebApplication> StartAsync(Action<IdentityBuilder> configureIdentity)
         => RazorPageHost.StartAsync(
             TestContext.Current.CancellationToken,
-            services =>
-            {
-                services.AddSingleton<IUserStore<IdentityUser>>(new Mock<IUserPasswordStore<IdentityUser>>().Object);
-                configureIdentity(services.AddIdentityCore<IdentityUser>());
-            });
+            services => configureIdentity(AddUserType<IdentityUser>(services)));
+
+    private static IdentityBuilder AddUserType<TUser>(IServiceCollection services) where TUser : class
+        => services
+            .AddSingleton<IUserStore<TUser>>(new Mock<IUserPasswordStore<TUser>>().Object)
+            .AddIdentityCore<TUser>();
 
     private static PasswordOptions GetPasswordOptions(WebApplication app)
         => app.Services.GetRequiredService<IOptions<IdentityOptions>>().Value.Password;
 
     // Every password in this class breaks a rule, so no user is ever stored.
-    private static async Task<IdentityResult> CreateUserAsync(WebApplication app, string password)
+    private static Task<IdentityResult> CreateUserAsync(WebApplication app, string password)
+        => CreateUserAsync(app, password, new IdentityUser("user"));
+
+    private static async Task<IdentityResult> CreateUserAsync<TUser>(WebApplication app, string password, TUser user)
+        where TUser : class
     {
         await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
-        UserManager<IdentityUser> manager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+        UserManager<TUser> manager = scope.ServiceProvider.GetRequiredService<UserManager<TUser>>();
 
-        return await manager.CreateAsync(new IdentityUser("user"), password);
+        return await manager.CreateAsync(user, password);
     }
 
     private static string MessageOf(IdentityResult result)
@@ -226,4 +314,13 @@ public class ExtendedPasswordSetupTests
 
     /// <summary>An app's describer that knows only the messages of ASP.NET Core Identity.</summary>
     private sealed class PlainDescriber : IdentityErrorDescriber;
+
+    /// <summary>An app's own password settings, which are not the extended ones.</summary>
+    private sealed class OwnPasswordOptions : PasswordOptions;
+
+    /// <summary>A second user type. It is public because Moq makes a store for it.</summary>
+    public sealed class SecondUser;
+
+    /// <summary>A user type derived from the first one. It is public because Moq makes a store for it.</summary>
+    public sealed class DerivedUser : IdentityUser;
 }

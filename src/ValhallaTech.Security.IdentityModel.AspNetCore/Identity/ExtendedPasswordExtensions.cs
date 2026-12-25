@@ -22,10 +22,26 @@ public static class ExtendedPasswordExtensions
     /// <para>
     /// Password settings that the app changes after this call apply too, and the same startup check covers them. If the
     /// app later replaces <see cref="IdentityOptions.Password"/> with an object that is not
-    /// <see cref="ExtendedPasswordOptions"/>, the app does not start, because the extended rules would be lost.
+    /// <see cref="ExtendedPasswordOptions"/>, the app does not start, because the extended rules would be lost. When only
+    /// the <c>UserManager</c> holds such an object, each password check throws an <see cref="OptionsValidationException"/>.
     /// </para>
     /// <para>
-    /// A second call starts from the settings of the first, and does not add the check again.
+    /// If the app already uses its own class for the password settings, derive it from
+    /// <see cref="ExtendedPasswordOptions"/>. The app does not start with any other class derived from
+    /// <see cref="PasswordOptions"/>.
+    /// </para>
+    /// <para>
+    /// The settings and the check are for every user type of the app. A second call starts from the settings of the
+    /// first, and does not add the check again. So a later call for another user type changes the settings for all.
+    /// </para>
+    /// <para>
+    /// Do not also add <see cref="ExtendedPasswordValidator{TUser}"/>, before or after this call, because each error
+    /// would then appear twice.
+    /// </para>
+    /// <para>
+    /// A configuration section that is bound to <see cref="IdentityOptions"/> before this call cannot set
+    /// <see cref="ExtendedPasswordOptions.MaxLength"/> or <see cref="ExtendedPasswordOptions.MaxConsecutiveChars"/>. Set
+    /// them in this call, or bind the section after it.
     /// </para>
     /// </remarks>
     /// <param name="builder">The app's Identity setup. Cannot be null.</param>
@@ -50,20 +66,36 @@ public static class ExtendedPasswordExtensions
                 options.Password = password;
             });
 
+        // The settings are for the whole app, so the check is for every user type.
         builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped(
-            typeof(IPasswordValidator<>).MakeGenericType(builder.UserType),
-            typeof(ExtendedPasswordValidator<>).MakeGenericType(builder.UserType)));
+            typeof(IPasswordValidator<>),
+            typeof(RequiredExtendedPasswordValidator<>)));
 
         return builder;
     }
 
-    private static ExtendedPasswordOptions Copy(PasswordOptions source) => new()
+    private static ExtendedPasswordOptions Copy(PasswordOptions source)
     {
-        RequiredLength = source.RequiredLength,
-        RequiredUniqueChars = source.RequiredUniqueChars,
-        RequireNonAlphanumeric = source.RequireNonAlphanumeric,
-        RequireLowercase = source.RequireLowercase,
-        RequireUppercase = source.RequireUppercase,
-        RequireDigit = source.RequireDigit,
-    };
+        // A derived class may have settings of its own, which a copy would lose.
+        if (source.GetType() != typeof(PasswordOptions))
+        {
+            throw new OptionsValidationException(
+                Options.DefaultName,
+                typeof(IdentityOptions),
+                [
+                    $"IdentityOptions.Password is a {source.GetType()}, which AddExtendedPasswordRules cannot extend. "
+                    + "Derive that class from ExtendedPasswordOptions instead of PasswordOptions.",
+                ]);
+        }
+
+        return new ExtendedPasswordOptions
+        {
+            RequiredLength = source.RequiredLength,
+            RequiredUniqueChars = source.RequiredUniqueChars,
+            RequireNonAlphanumeric = source.RequireNonAlphanumeric,
+            RequireLowercase = source.RequireLowercase,
+            RequireUppercase = source.RequireUppercase,
+            RequireDigit = source.RequireDigit,
+        };
+    }
 }
