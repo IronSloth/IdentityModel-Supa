@@ -37,8 +37,8 @@ public sealed class DPoPOptions
     /// </summary>
     /// <remarks>
     /// When the date of the API's clock goes back, the API can answer 503 to requests with a correct proof, because it cannot
-    /// tell whether a proof is new. That ends when the date is late enough again, or when the API restarts. It takes long when
-    /// the API accepted proofs while its date was far ahead, which needs callers whose clocks were ahead too.
+    /// tell whether a proof is new. That ends when the date is late enough again. It can take long after the correction of a
+    /// date that was far ahead, and a restart of the API then ends it at once.
     /// </remarks>
     public bool RunsAsOneCopy { get; set; }
 }

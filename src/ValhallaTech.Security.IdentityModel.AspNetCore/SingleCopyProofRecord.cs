@@ -8,15 +8,14 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore;
 /// <summary>Remembers used DPoP proofs in memory, for an API that runs as one copy. Threads can share it.</summary>
 /// <remarks>
 /// <para>
-/// Until the API restarts, a proof counts once, also when the date of the API's clock goes ahead or back. A step back of less
-/// than 30 seconds changes nothing. When a proof that has left the memory can be recent again, the record cannot say whether
-/// a proof is new, so <see cref="TryAddAsync"/> throws, however long that lasts. It ends when the date is late enough that
-/// every proof that has left the memory is too old.
+/// The API needs a clock that is kept right, for example with NTP. Until the API restarts, each proof then counts once. A step
+/// back of less than 30 seconds changes nothing here. When a proof that has left the memory can be recent again, the record
+/// cannot say whether a proof is new, so <see cref="TryAddAsync"/> throws, however long that lasts. It ends when the date is
+/// late enough that every proof that has left the memory is too old.
 /// </para>
 /// <para>
-/// So when the API accepted proofs while its date was far ahead, and the date is then corrected, the API can answer 503 until
-/// the date gets that far again, or until the API restarts. A proof is accepted at such a date only when its own time fits
-/// that date, so this needs callers whose clocks were ahead too.
+/// So when the date was far ahead and is then corrected, the API can answer 503 until the date gets that far again. A restart
+/// after the correction ends it at once.
 /// </para>
 /// </remarks>
 /// <param name="clock">The app's clock. It decides when a proof has been held long enough.</param>
@@ -73,7 +72,7 @@ internal sealed class SingleCopyProofRecord(TimeProvider clock) : IDPoPProofReco
             {
                 // A proof first used at date d is recent up to and including d + 120 seconds. It leaves the memory only when
                 // the date has reached its end, d + 180, and from then on the record answers only after d + 150. The proof is
-                // then too old, whatever the date did in between.
+                // then too old.
                 throw new InvalidOperationException("The date went back too far to say whether a proof is new.");
             }
 
