@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
@@ -16,6 +15,8 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore.Identity;
 /// <typeparam name="TUser">The app's user type.</typeparam>
 public class ExtendedPasswordValidator<TUser> : IPasswordValidator<TUser> where TUser : class
 {
+    private readonly ExtendedIdentityErrorDescriber _errors;
+
     /// <summary>
     /// Creates a validator.
     /// </summary>
@@ -25,6 +26,7 @@ public class ExtendedPasswordValidator<TUser> : IPasswordValidator<TUser> where 
     /// </param>
     public ExtendedPasswordValidator(IdentityErrorDescriber? errors = null)
     {
+        _errors = errors as ExtendedIdentityErrorDescriber ?? new ExtendedIdentityErrorDescriber();
     }
 
     /// <summary>Creates a validator with the default messages. Moq needs a constructor without parameters.</summary>
@@ -41,38 +43,36 @@ public class ExtendedPasswordValidator<TUser> : IPasswordValidator<TUser> where 
     /// </param>
     /// <param name="user">The user the password is for. Cannot be null.</param>
     /// <param name="password">
-    /// The password to check. It may be empty, because the required length is another rule. Null is an argument error.
+    /// The password to check. It may be empty, because the required length is another rule. Null counts as empty.
     /// </param>
     /// <returns>Success, or one error for each broken rule. Never null.</returns>
-    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="manager"/> or <paramref name="user"/> is null.
+    /// </exception>
     /// <exception cref="OptionsValidationException">A password setting is invalid. The message names it.</exception>
     public Task<IdentityResult> ValidateAsync(UserManager<TUser> manager, TUser user, string? password)
     {
         ArgumentNullException.ThrowIfNull(manager);
-        ArgumentNullException.ThrowIfNull(password);
+        ArgumentNullException.ThrowIfNull(user);
+
+        // MVC binds a blank form field to null.
+        password ??= string.Empty;
 
         var errors = new List<IdentityError>();
 
         if (manager.Options.Password is ExtendedPasswordOptions options)
         {
-            if (options.MaxLength.HasValue && 0 < options.MaxLength && options.MaxLength < password.Length)
+            PasswordRuleSet.ThrowIfInvalid(options);
+
+            if (options.MaxLength is int maxLength && password.Length > maxLength)
             {
-                errors.Add(new IdentityError
-                {
-                    Code = "PasswordTooLong",
-                    Description = $"Passwords must be no longer than {options.MaxLength} characters"
-                });
+                errors.Add(_errors.PasswordTooLong(maxLength));
             }
 
-            if (options.MaxConsecutiveChars.HasValue
-                && 0 <= options.MaxConsecutiveChars
-                && HasConsecutiveCharacters(password, options.MaxConsecutiveChars.Value))
+            if (options.MaxConsecutiveChars is int maxConsecutiveChars
+                && HasConsecutiveCharacters(password, maxConsecutiveChars))
             {
-                errors.Add(new IdentityError
-                {
-                    Code = "TooManyConsecutiveCharacters",
-                    Description = $"Password must not contain more than {options.MaxConsecutiveChars} consecutive characters"
-                });
+                errors.Add(_errors.TooManyConsecutiveCharacters(maxConsecutiveChars));
             }
         }
 
@@ -94,18 +94,21 @@ public class ExtendedPasswordValidator<TUser> : IPasswordValidator<TUser> where 
     /// <exception cref="ArgumentNullException"><paramref name="password"/> is null.</exception>
     public virtual bool HasConsecutiveCharacters(string password, int maxConsecutive)
     {
-        if (string.IsNullOrWhiteSpace(password))
+        ArgumentNullException.ThrowIfNull(password);
+
+        int limit = Math.Max(1, maxConsecutive);
+        int count = 1;
+
+        for (int i = 1; i < password.Length; i++)
         {
-            throw new ArgumentNullException(nameof(password));
+            count = password[i] == password[i - 1] ? count + 1 : 1;
+
+            if (count > limit)
+            {
+                return true;
+            }
         }
 
-        int invalidAmount = 1;
-        if (1 < maxConsecutive)
-        {
-            invalidAmount = maxConsecutive;
-        }
-
-        // Adapted from https://codereview.stackexchange.com/questions/102568/checking-if-a-text-contains-n-consecutive-repeating-characters
-        return Regex.IsMatch(password,"(.)\\1{"+ invalidAmount + "}");
+        return false;
     }
 }

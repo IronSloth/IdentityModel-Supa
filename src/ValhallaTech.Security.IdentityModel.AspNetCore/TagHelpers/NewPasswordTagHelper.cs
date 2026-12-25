@@ -20,27 +20,43 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore.TagHelpers;
 [HtmlTargetElement("newpassword", TagStructure = TagStructure.WithoutEndTag)]
 public class NewPasswordTagHelper : InputTagHelper
 {
-    internal IdentityOptions? Options { get; }
+    internal IdentityOptions Options { get; }
 
     /// <summary>
     /// Creates a new <see cref="NewPasswordTagHelper"/>.
     /// </summary>
-    /// <param name="generator">The <see cref="IHtmlGenerator"/>.</param>
-    /// <param name="optionsAccessor">The <see cref="IdentityOptions"/>.</param>
+    /// <param name="generator">The <see cref="IHtmlGenerator"/>. Cannot be null.</param>
+    /// <param name="optionsAccessor">
+    /// Gives the <see cref="IdentityOptions"/>. Neither the accessor nor its value can be null.
+    /// </param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The value of <paramref name="optionsAccessor"/> is null.</exception>
     public NewPasswordTagHelper(
         IHtmlGenerator generator,
         IOptions<IdentityOptions> optionsAccessor) : base(generator)
     {
-        Options = optionsAccessor?.Value;
+        ArgumentNullException.ThrowIfNull(generator);
+        ArgumentNullException.ThrowIfNull(optionsAccessor);
+
+        Options = optionsAccessor.Value
+            ?? throw new ArgumentException("The value of the accessor is null.", nameof(optionsAccessor));
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Writes the input element, with the password rules for the browser.
+    /// </summary>
+    /// <param name="context">The tag as it is in the page. Cannot be null.</param>
+    /// <param name="output">The element to write. Cannot be null.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="InvalidOperationException">The tag has no <c>asp-for</c> attribute.</exception>
+    /// <exception cref="OptionsValidationException">A password setting is invalid. The message names it.</exception>
     public override void Process(TagHelperContext context, TagHelperOutput output)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(output);
+        PasswordRuleSet.ThrowIfInvalid(Options.Password);
 
-        // Set before the base helper runs: a password input never gets a value.
+        // Set before the base helper runs, so that the helper renders a password input.
         InputTypeName = "password";
         output.Attributes.SetAttribute("type", "password");
         ProcessInputTag(context, output);
@@ -51,8 +67,7 @@ public class NewPasswordTagHelper : InputTagHelper
         output.Attributes.SetAttribute("autocorrect", "off");
         output.Attributes.SetAttribute("autocapitalize", "off");
 
-        // Options is null only when the constructor got no options. Using the helper then fails here.
-        ProcessIdentityPasswordRules(Options!.Password, output);
+        ProcessIdentityPasswordRules(Options.Password, output);
     }
 
     internal virtual void ProcessIdentityPasswordRules(PasswordOptions options, TagHelperOutput output)
@@ -102,5 +117,12 @@ public class NewPasswordTagHelper : InputTagHelper
     }
 
     internal virtual void ProcessInputTag(TagHelperContext context, TagHelperOutput output)
-        => base.Process(context, output);
+    {
+        if (For is null)
+        {
+            throw new InvalidOperationException("The <newpassword> tag needs an asp-for attribute.");
+        }
+
+        base.Process(context, output);
+    }
 }
