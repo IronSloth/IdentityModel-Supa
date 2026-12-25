@@ -1,0 +1,34 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup Label="Package details">
+    <IsPackable>true</IsPackable>
+    <Version>1.0.0</Version>
+    <Authors>ValhallaTech</Authors>
+    <Copyright>Copyright 2026 (c) ValhallaTech. Portions Copyright 2022 (c) Scott Brady</Copyright>
+    <PackageProjectUrl>https://github.com/IronSloth/IdentityModel-Supa</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/IronSloth/IdentityModel-Supa</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReleaseNotes>https://github.com/IronSloth/IdentityModel-Supa/releases</PackageReleaseNotes>
+    <PackageIcon>icon.png</PackageIcon>
+    <!-- The file and not a license expression, so that each package holds the license text. -->
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageReadmeFile Condition="Exists('$(MSBuildProjectDirectory)/README.md')">README.md</PackageReadmeFile>
+    <!-- Symbols travel inside the assembly, so packing makes no separate symbol package. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup Label="Package files">
+    <None Include="$(MSBuildThisFileDirectory)../assets/valhallatech-logo.png" Pack="true" PackagePath="icon.png" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="" Visible="false" />
+    <None Include="$(MSBuildProjectDirectory)/README.md" Pack="true" PackagePath="README.md" Condition="Exists('$(MSBuildProjectDirectory)/README.md')" />
+  </ItemGroup>
+
+  <ItemGroup Label="Test access">
+    <InternalsVisibleTo Include="ValhallaTech.Security.IdentityModel.Tests" />
+    <InternalsVisibleTo Include="ValhallaTech.Security.IdentityModel.AspNetCore.Tests" />
+    <InternalsVisibleTo Include="ValhallaTech.Security.IdentityModel.IntegrationTests" />
+    <!-- The assembly that Moq generates its mocks in. -->
+    <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
+  </ItemGroup>
+</Project>

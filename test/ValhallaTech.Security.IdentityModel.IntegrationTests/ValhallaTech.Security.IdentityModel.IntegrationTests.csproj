@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwesomeAssertions" />
+    <PackageReference Include="coverlet.MTP" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
+    <ProjectReference Include="../../src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Lets tests ask the test platform where this run keeps its results. -->
+    <TestingPlatformBuilderHook Include="5d0b7a5e-5a0f-4d0c-9c55-0f6b1b1f3c11">
+      <DisplayName>Test results directory</DisplayName>
+      <TypeFullName>ValhallaTech.Security.IdentityModel.IntegrationTests.TestResultsDirectory</TypeFullName>
+    </TestingPlatformBuilderHook>
+  </ItemGroup>
+</Project>
