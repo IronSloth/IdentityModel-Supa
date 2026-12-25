@@ -45,16 +45,24 @@ internal sealed class OpenBaoClient : IDisposable
         _signAddress = new Uri($"{engine}/sign/{name}");
         _getToken = options.GetToken ?? throw new ArgumentException($"{nameof(options.GetToken)} is required.");
         _clock = clock;
-        if (FollowsRedirects(options.BackchannelHttpHandler))
+
+        // A request over http must stay on this machine, so it never goes through a proxy.
+        bool isProxyAllowed = server.Scheme == Uri.UriSchemeHttps;
+        (bool followsRedirects, bool usesProxy) = ReadChoices(options.BackchannelHttpHandler);
+        if (followsRedirects)
         {
             throw new ArgumentException(
                 $"{nameof(options.BackchannelHttpHandler)} must not follow redirects. Set its AllowAutoRedirect to false.");
         }
 
-        // A request over http must stay on this machine, so it never goes through a proxy.
+        if (usesProxy && !isProxyAllowed)
+        {
+            throw new ArgumentException(
+                $"{nameof(options.BackchannelHttpHandler)} must not use a proxy for an http address. Set its UseProxy to false.");
+        }
+
         _client = new HttpClient(
-            options.BackchannelHttpHandler
-                ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = server.Scheme == Uri.UriSchemeHttps },
+            options.BackchannelHttpHandler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = isProxyAllowed },
             disposeHandler: options.BackchannelHttpHandler is null)
         {
             MaxResponseContentBufferSize = PublishedKeySet.MaxAnswerLength,
@@ -127,6 +135,21 @@ internal sealed class OpenBaoClient : IDisposable
             : throw NewError(error);
     }
 
+    /// <summary>
+    /// Waits for a task until <paramref name="ct"/> is canceled. The task can still fail after that, when nobody waits
+    /// anymore. Its error is looked at here, so .NET does not report it as an unobserved one.
+    /// </summary>
+    internal static Task<T> WaitForAsync<T>(Task<T> task, CancellationToken ct)
+    {
+        _ = task.ContinueWith(
+            static failed => failed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        return task.WaitAsync(ct);
+    }
+
     /// <summary>Makes the error for a key that cannot be used now.</summary>
     /// <param name="problem">What is wrong, without a period at the end.</param>
     internal InvalidOperationException NewError(string problem) =>
@@ -171,12 +194,13 @@ internal sealed class OpenBaoClient : IDisposable
             ? throw new ArgumentException($"{setting} holds an empty part, a part of dots, or a character that is not allowed.")
             : Uri.EscapeDataString(part);
 
-    private static bool FollowsRedirects(HttpMessageHandler? handler) => handler switch
+    /// <summary>Reads two choices of a handler of .NET, also inside others. Any other handler gives false for both.</summary>
+    private static (bool FollowsRedirects, bool UsesProxy) ReadChoices(HttpMessageHandler? handler) => handler switch
     {
-        DelegatingHandler outer => FollowsRedirects(outer.InnerHandler),
-        SocketsHttpHandler sockets => sockets.AllowAutoRedirect,
-        HttpClientHandler client => client.AllowAutoRedirect,
-        _ => false,
+        DelegatingHandler outer => ReadChoices(outer.InnerHandler),
+        SocketsHttpHandler sockets => (sockets.AllowAutoRedirect, sockets.UseProxy),
+        HttpClientHandler client => (client.AllowAutoRedirect, client.UseProxy),
+        _ => (false, false),
     };
 
     /// <summary>
@@ -200,7 +224,7 @@ internal sealed class OpenBaoClient : IDisposable
         try
         {
             // The app's own code may not look at the cancellation, so nothing here waits for it longer than that.
-            string? token = await _getToken(either.Token).AsTask().WaitAsync(either.Token).ConfigureAwait(false);
+            string? token = await WaitForAsync(_getToken(either.Token).AsTask(), either.Token).ConfigureAwait(false);
             step = "the request to OpenBao";
             if (string.IsNullOrWhiteSpace(token))
             {
@@ -217,8 +241,7 @@ internal sealed class OpenBaoClient : IDisposable
                 request.Content = body is null
                     ? null
                     : new StringContent(body.ToJsonString(), Encoding.UTF8, MediaTypeNames.Application.Json);
-                using HttpResponseMessage answer = await _client.SendAsync(request, either.Token)
-                    .WaitAsync(either.Token)
+                using HttpResponseMessage answer = await WaitForAsync(_client.SendAsync(request, either.Token), either.Token)
                     .ConfigureAwait(false);
 
                 // A handler of the app may follow redirects by itself. The request in the answer then has another address.

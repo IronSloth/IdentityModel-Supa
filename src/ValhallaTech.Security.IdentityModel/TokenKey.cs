@@ -32,7 +32,8 @@ public abstract class TokenKey : IDisposable
     /// </param>
     /// <param name="ct">Cancels the export.</param>
     /// <returns>
-    /// The JSON text of the key set, with one entry for each key, or for each version of a key in OpenBao. Never null.
+    /// The JSON text of the key set. Never null. It has one entry for each key. For a key in OpenBao, it has one for each
+    /// version from the key's <c>min_decryption_version</c> on.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="keys"/> is null.</exception>
     /// <exception cref="ArgumentException">A key is null, or two keys have the same key ID. The message names the ID.</exception>

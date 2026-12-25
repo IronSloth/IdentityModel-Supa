@@ -9,8 +9,8 @@ using Microsoft.IdentityModel.Tokens;
 namespace ValhallaTech.Security.IdentityModel;
 
 /// <summary>
-/// A signing key that stays in OpenBao. The library asks OpenBao for signatures and for public keys, and never for the
-/// private part. Threads can share it, and it can be kept for the life of the app.
+/// A signing key in OpenBao. The library asks OpenBao for signatures and for public keys, and never for the private part.
+/// Threads can share it, and it can be kept for the life of the app.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,9 +19,34 @@ namespace ValhallaTech.Security.IdentityModel;
 /// <see cref="TokenCreator"/> checks for each token, and not when it is built, that the app allows the key's algorithm.
 /// </para>
 /// <para>
-/// The key ID of each key version is its RFC 7638 thumbprint, so a rotation in OpenBao gives a new key ID. Signing can go
-/// on with the version before it for up to 5 minutes. A published key set is read fresh each time. It holds every version
-/// that OpenBao still gives out, so tokens that an older version signed can still be checked.
+/// <b>The key in OpenBao.</b> Let OpenBao make the key, and do not make it exportable. OpenBao then gives out the private
+/// part neither in an export nor in a backup. A later change can make a key exportable, and OpenBao does not take that
+/// back. So the app's OpenBao token must allow only what the library needs for this one key: <c>read</c> on
+/// <c>transit/keys/&lt;name&gt;</c> and <c>update</c> on <c>transit/sign/&lt;name&gt;</c>, each with the mount path of the
+/// app.
+/// </para>
+/// <para>
+/// <b>Rotation.</b> The key ID of each key version is its RFC 7638 thumbprint, so a rotation in OpenBao gives a new key ID.
+/// Signing can go on with the version before it for up to 5 minutes. A published key set is read fresh each time. It holds
+/// every version from the key's <c>min_decryption_version</c> on, so tokens that an older version signed can still be
+/// checked.
+/// </para>
+/// <para>
+/// <b>Taking an old version back.</b> Only a higher <c>min_decryption_version</c> in OpenBao takes a version out of the
+/// published key set. A rotation, <c>min_encryption_version</c> and a soft delete do not. Raise
+/// <c>min_decryption_version</c> once the last token of the old version has ended, or at once when the old version must no
+/// longer count. OpenBao refuses a value above <c>min_encryption_version</c>, unless that is 0, its default. An API that
+/// uses this library counts a key for less than 60 minutes after it last read the set, so that is how long the change can
+/// take.
+/// </para>
+/// <para>
+/// <b>A new key without a gap.</b> After a rotation, the new version signs as soon as the library has read it, and
+/// publishing the key set is such a read. An API that read the key set less than 5 minutes ago can refuse the first tokens
+/// of the new version for up to 5 minutes, because it does not read the set again before that. To change keys without this
+/// gap, make a second key in OpenBao, and publish it beside the first one with
+/// <see cref="TokenKey.ExportPublicKeySetAsync"/>. Wait until every API has read the new set, which is after 60 minutes for
+/// an API that uses this library. Then sign with a <see cref="TokenCreator"/> for the second key, and keep the first one in
+/// the set until its last token has ended.
 /// </para>
 /// </remarks>
 public sealed class OpenBaoSigningKey : SigningKey
@@ -32,11 +57,14 @@ public sealed class OpenBaoSigningKey : SigningKey
     private readonly OpenBaoClient _client;
     private readonly TimeProvider _clock;
 
-    /// <summary>Guards every change of <see cref="_kept"/> and <see cref="_sharedRead"/>.</summary>
+    /// <summary>Guards every change of the three fields after it.</summary>
     private readonly Lock _lock = new();
 
     private volatile KeptKey? _kept;
     private Task<OpenBaoKeyDetails>? _sharedRead;
+
+    /// <summary>The version whose refusal started <see cref="_sharedRead"/>, or null when no refusal did.</summary>
+    private int? _sharedReadAfter;
 
     /// <summary>
     /// Checks the settings and copies them, so a later change to them has no effect. It does not contact OpenBao.
@@ -85,13 +113,13 @@ public sealed class OpenBaoSigningKey : SigningKey
     public override async ValueTask<string> ExportPublicJwkAsync(CancellationToken ct = default) =>
         WriteJwk(LatestOf(await ReadAsync(ct).ConfigureAwait(false)));
 
-    /// <summary>Always fails, because the private part never leaves OpenBao.</summary>
+    /// <summary>Always fails, because the library never asks OpenBao for the private part.</summary>
     /// <param name="ct">Has no effect here.</param>
     /// <returns>Nothing. The call always fails.</returns>
     /// <exception cref="NotSupportedException">Always. The message names the key.</exception>
     public override ValueTask<string> ExportPrivateJwkAsync(CancellationToken ct = default) =>
         ValueTask.FromException<string>(
-            new NotSupportedException($"The private part of the key '{_client.KeyName}' never leaves OpenBao."));
+            new NotSupportedException($"The library never asks OpenBao for the private part of the key '{_client.KeyName}'."));
 
     /// <inheritdoc/>
     internal override async ValueTask<IReadOnlyList<(string KeyId, string Jwk)>> ExportPublishedJwksAsync(
@@ -107,12 +135,12 @@ public sealed class OpenBaoSigningKey : SigningKey
         CancellationToken ct)
     {
         // Every step takes the version from these details, so another call that reads the key again changes nothing here.
-        OpenBaoKeyDetails key = await GetDetailsAsync(refusedVersion: null).WaitAsync(ct).ConfigureAwait(false);
+        OpenBaoKeyDetails key = await GetDetailsAsync(refusedVersion: null, ct).ConfigureAwait(false);
         byte[] data = writeData(key.Algorithm, LatestOf(key).Kid);
         byte[]? signature = await _client.SignAsync(key, data, ct).ConfigureAwait(false);
         if (signature is null)
         {
-            key = await GetDetailsAsync(key.LatestVersion).WaitAsync(ct).ConfigureAwait(false);
+            key = await GetDetailsAsync(key.LatestVersion, ct).ConfigureAwait(false);
             data = writeData(key.Algorithm, LatestOf(key).Kid);
             signature = await _client.SignAsync(key, data, ct).ConfigureAwait(false)
                 ?? throw _client.NewError("OpenBao refused to sign, also after the library read the key again");
@@ -148,9 +176,11 @@ public sealed class OpenBaoSigningKey : SigningKey
     /// waits for the result with its own cancellation, which does not stop the read for the others.
     /// </summary>
     /// <param name="refusedVersion">
-    /// The version that OpenBao just refused to sign with, or null. Kept details with that latest version do not count.
+    /// The version that OpenBao just refused to sign with, or null. Kept details with that latest version do not count, and
+    /// neither does a read that started before a refusal of that version.
     /// </param>
-    private Task<OpenBaoKeyDetails> GetDetailsAsync(int? refusedVersion)
+    /// <param name="ct">Ends the wait of this caller.</param>
+    private Task<OpenBaoKeyDetails> GetDetailsAsync(int? refusedVersion, CancellationToken ct)
     {
         lock (_lock)
         {
@@ -161,12 +191,14 @@ public sealed class OpenBaoSigningKey : SigningKey
                 return Task.FromResult(kept.Details);
             }
 
-            if (_sharedRead is null or { IsCompleted: true })
+            if (_sharedRead is null or { IsCompleted: true }
+                || (refusedVersion is not null && refusedVersion != _sharedReadAfter))
             {
                 _sharedRead = ReadAsync(CancellationToken.None);
+                _sharedReadAfter = refusedVersion;
             }
 
-            return _sharedRead;
+            return OpenBaoClient.WaitForAsync(_sharedRead, ct);
         }
     }
 

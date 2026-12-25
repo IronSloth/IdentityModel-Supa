@@ -64,7 +64,7 @@ public sealed class TokenCreator
         // Nobody knows the algorithm of a key in OpenBao before the key was read.
         if (_key is not OpenBaoSigningKey)
         {
-            ThrowIfNotAllowed(_key.Algorithm);
+            ThrowIfNotAllowed(_key.Algorithm, nameof(options));
         }
     }
 
@@ -190,13 +190,15 @@ public sealed class TokenCreator
     }
 
     /// <summary>Stops when the app did not allow the key's algorithm by name, or the platform does not support it.</summary>
-    private void ThrowIfNotAllowed(string algorithm)
+    /// <param name="algorithm">The algorithm of the key.</param>
+    /// <param name="parameter">The parameter that the error names, or null when the caller has none for it.</param>
+    private void ThrowIfNotAllowed(string algorithm, string? parameter = null)
     {
         bool isMLDsa = MLDsaAlgorithms.WithName(algorithm) is not null;
         if ((isMLDsa && !_allowMLDsa) || (algorithm == SigningAlgorithms.ES512 && !_allowES512))
         {
             string choice = isMLDsa ? nameof(TokenCreatorOptions.AllowMLDsa) : nameof(TokenCreatorOptions.AllowES512);
-            throw new ArgumentException($"A signing key for {algorithm} needs {choice}.");
+            throw new ArgumentException($"A signing key for {algorithm} needs {choice}.", parameter);
         }
 
         if (isMLDsa)
