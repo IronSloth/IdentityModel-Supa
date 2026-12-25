@@ -1,0 +1,41 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "ignorePresets": [
+    ":ignoreModulesAndTests"
+  ],
+  "packageRules": [
+    {
+      "description": "The Microsoft.IdentityModel packages always have the same version, so they move in one pull request.",
+      "matchPackageNames": [
+        "Microsoft.IdentityModel.**"
+      ],
+      "groupName": "Microsoft.IdentityModel"
+    },
+    {
+      "description": "The library is for .NET 11, so the SDK stays below 12.",
+      "matchDatasources": [
+        "dotnet-version"
+      ],
+      "allowedVersions": "<12"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "The OpenBao program that the tests download. The two hashes in the same file have to be changed by hand.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^test/openbao/openbao\\.json$/"
+      ],
+      "matchStrings": [
+        "\"version\":\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "openbao/openbao",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ]
+}
