@@ -78,7 +78,7 @@ public sealed class TokenValidator
 
         if (form.Parts.Count == 5)
         {
-            if (!_encryptedTokens.TryOpen(form, out string? content))
+            if (await _encryptedTokens.OpenAsync(form, ct).ConfigureAwait(false) is not string content)
             {
                 return TokenCheckResult.Refused(DecryptionError);
             }

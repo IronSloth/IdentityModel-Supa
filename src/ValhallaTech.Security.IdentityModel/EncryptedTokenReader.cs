@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace ValhallaTech.Security.IdentityModel;
 
@@ -52,11 +53,11 @@ internal sealed class EncryptedTokenReader
     /// There is one kind of failure, whatever its cause, and it is never an exception.
     /// </summary>
     /// <param name="form">A token of 5 parts that passed <see cref="TokenFormCheck"/>.</param>
-    /// <param name="content">The text inside the token, or null when the token does not open.</param>
-    /// <returns>Whether the token opened.</returns>
-    internal bool TryOpen(TokenForm form, [NotNullWhen(true)] out string? content)
+    /// <param name="ct">Cancels the wait for the key's turn.</param>
+    /// <returns>The text inside the token, or null when the token does not open.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
+    internal async ValueTask<string?> OpenAsync(TokenForm form, CancellationToken ct)
     {
-        content = null;
         JsonElement header = form.Header;
         if (StrictJson.ReadText(header, "alg") != HouseEncryption.Algorithm
             || StrictJson.ReadText(header, "enc") != HouseEncryption.ContentAlgorithm
@@ -65,6 +66,7 @@ internal sealed class EncryptedTokenReader
             || !P384Point.TryRead(epk, out ECPoint sender)
             || !TryReadParty(header, "apu", out byte[] partyUInfo)
             || !TryReadParty(header, "apv", out byte[] partyVInfo)
+            || HasEqualParties(header)
             || StrictJson.ReadText(header, "kid") is not string keyId
             || !_keys.TryGetValue(keyId, out DecryptionKey? key)
             || !StrictBase64Url.TryDecode(form.Parts[1], out byte[] wrappedKey)
@@ -73,9 +75,10 @@ internal sealed class EncryptedTokenReader
             || !StrictBase64Url.TryDecode(form.Parts[3], out byte[] encrypted)
             || !StrictBase64Url.TryDecode(form.Parts[4], out byte[] tag)
             || tag.Length != HouseEncryption.TagLength
-            || key.DeriveWrappingKey(sender, partyUInfo, partyVInfo) is not byte[] wrappingKey)
+            || await key.DeriveWrappingKeyAsync(sender, partyUInfo, partyVInfo, ct).ConfigureAwait(false)
+                is not byte[] wrappingKey)
         {
-            return false;
+            return null;
         }
 
         byte[] contentKey = [];
@@ -91,11 +94,10 @@ internal sealed class EncryptedTokenReader
             catch (AuthenticationTagMismatchException)
             {
                 UnwrapOnceMore(wrappingKey, isUnwrapped);
-                return false;
+                return null;
             }
 
-            content = Encoding.UTF8.GetString(decrypted);
-            return true;
+            return Encoding.UTF8.GetString(decrypted);
         }
         finally
         {
@@ -111,6 +113,13 @@ internal sealed class EncryptedTokenReader
         info = [];
         return !header.TryGetProperty(name, out _) || StrictBase64Url.TryDecode(StrictJson.ReadText(header, name), out info);
     }
+
+    /// <summary>
+    /// Whether <c>apu</c> and <c>apv</c> are both there with one value. RFC 7518 section 4.6.2 requires that they are
+    /// distinct. <see cref="TryReadParty"/> accepts only one text for each value, so the texts decide.
+    /// </summary>
+    private static bool HasEqualParties(JsonElement header) =>
+        StrictJson.ReadText(header, "apu") is string partyU && partyU == StrictJson.ReadText(header, "apv");
 
     private static byte[] UnwrapContentKey(
         ReadOnlySpan<byte> wrappingKey,

@@ -13,25 +13,17 @@ namespace ValhallaTech.Security.IdentityModel;
 /// </summary>
 public sealed class DecryptionKey : TokenKey
 {
-    /// <summary>
-    /// The key object. .NET does not promise that two threads can use one at once, so every use locks it. The lock is on
-    /// the object itself, because the app can make more than one <see cref="DecryptionKey"/> from it.
-    /// </summary>
-    private readonly ECDiffieHellman _key;
-    private readonly bool _isOwned;
+    private readonly KeyObjectPool _objects;
     private readonly ECPoint _point;
-    private bool _isReleased;
 
     /// <summary>Takes a key, and shows with one key agreement that its private part belongs to its public part.</summary>
-    /// <param name="key">The key object.</param>
+    /// <param name="key">The key's objects. The pool is disposed with this key.</param>
     /// <param name="keyId">The key ID. Null means the key's RFC 7638 thumbprint.</param>
-    /// <param name="isOwned">Whether to dispose the object with this key. Otherwise it stays the app's own.</param>
-    private DecryptionKey(ECDiffieHellman key, string? keyId, bool isOwned)
+    private DecryptionKey(KeyObjectPool key, string? keyId)
     {
         ThrowIfNotKeyId(keyId);
-        _key = key;
-        _isOwned = isOwned;
-        _point = P384Point.Of(Use(own => own.ExportParameters(includePrivateParameters: false)));
+        _objects = key;
+        _point = P384Point.Of(key.Use(own => own.ExportParameters(includePrivateParameters: false)));
         KeyId = keyId ?? P384Point.ThumbprintOf(_point);
         if (!HasItsPrivatePart())
         {
@@ -50,7 +42,7 @@ public sealed class DecryptionKey : TokenKey
     /// <summary>Makes a new random key. Its key ID is its RFC 7638 thumbprint.</summary>
     /// <returns>The new key. Dispose it when it is no longer needed.</returns>
     public static DecryptionKey Generate() =>
-        new(ECDiffieHellman.Create(ECCurve.NamedCurves.nistP384), keyId: null, isOwned: true);
+        new(KeyObjectPool.WithCopiesOf(ECDiffieHellman.Create(ECCurve.NamedCurves.nistP384)), keyId: null);
 
     /// <summary>Uses an elliptic curve Diffie-Hellman key that the app already has.</summary>
     /// <param name="key">A P-384 key with its private part. Must not be null. It stays the app's to dispose.</param>
@@ -61,10 +53,15 @@ public sealed class DecryptionKey : TokenKey
     /// The key is on another curve or has no private part, or the key ID is empty or not valid Unicode text. The message
     /// names the key or the value.
     /// </exception>
+    /// <remarks>
+    /// The library never copies the object, so this key handles one token at a time, and other tokens wait for their turn.
+    /// For many tokens a second, use <see cref="FromJsonWebKey"/>. Its key handles as many tokens at once as there are
+    /// processors.
+    /// </remarks>
     public static DecryptionKey FromECDiffieHellman(ECDiffieHellman key, string? keyId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return new DecryptionKey(key, keyId, isOwned: false);
+        return new DecryptionKey(KeyObjectPool.OfApp(key), keyId);
     }
 
     /// <summary>Reads a private decryption key from a JSON Web Key.</summary>
@@ -87,11 +84,11 @@ public sealed class DecryptionKey : TokenKey
             throw NewKeyError(key, problem);
         }
 
-        ECDiffieHellman? imported = null;
+        KeyObjectPool? imported = null;
         try
         {
-            imported = JwkParts.ImportECDiffieHellman(key);
-            var result = new DecryptionKey(imported, key.Kid, isOwned: true);
+            imported = KeyObjectPool.WithCopiesOf(JwkParts.ImportECDiffieHellman(key));
+            var result = new DecryptionKey(imported, key.Kid);
             imported = null;
             return result;
         }
@@ -113,13 +110,15 @@ public sealed class DecryptionKey : TokenKey
     }
 
     /// <inheritdoc/>
-    public override ValueTask<string> ExportPrivateJwkAsync(CancellationToken ct = default)
+    public override async ValueTask<string> ExportPrivateJwkAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         ECParameters parameters;
         try
         {
-            parameters = Use(own => own.ExportParameters(includePrivateParameters: true));
+            parameters = await _objects
+                .UseAsync(own => own.ExportParameters(includePrivateParameters: true), ct)
+                .ConfigureAwait(false);
         }
         catch (CryptographicException e)
         {
@@ -129,21 +128,33 @@ public sealed class DecryptionKey : TokenKey
         JsonObject jwk = WritePublicJwk();
         jwk["d"] = JwkParts.Encode(parameters.D);
         CryptographicOperations.ZeroMemory(parameters.D);
-        return ValueTask.FromResult(jwk.ToJsonString());
+        return jwk.ToJsonString();
     }
 
     /// <summary>Agrees with the sender of a token on the key that wraps its content key. Threads can call it at once.</summary>
     /// <param name="sender">The sender's point, already checked.</param>
     /// <param name="partyUInfo">The decoded <c>apu</c>, or nothing when the header has none.</param>
     /// <param name="partyVInfo">The decoded <c>apv</c>, or nothing when the header has none.</param>
+    /// <param name="ct">Cancels the wait for the key's turn.</param>
     /// <returns>A key of 32 bytes, which the caller clears after use, or null when this key cannot be used.</returns>
-    internal byte[]? DeriveWrappingKey(ECPoint sender, byte[] partyUInfo, byte[] partyVInfo)
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
+    internal async ValueTask<byte[]?> DeriveWrappingKeyAsync(
+        ECPoint sender,
+        byte[] partyUInfo,
+        byte[] partyVInfo,
+        CancellationToken ct)
     {
         try
         {
             using ECDiffieHellman senderKey = P384Point.ToKey(sender);
             using ECDiffieHellmanPublicKey senderPublicKey = senderKey.PublicKey;
-            return Use(own => Derive(own, senderPublicKey, partyUInfo, partyVInfo));
+            return await _objects
+                .UseAsync(own => Derive(own, senderPublicKey, partyUInfo, partyVInfo), ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -153,17 +164,7 @@ public sealed class DecryptionKey : TokenKey
     }
 
     /// <inheritdoc/>
-    private protected override void ReleaseKey()
-    {
-        lock (_key)
-        {
-            _isReleased = true;
-            if (_isOwned)
-            {
-                _key.Dispose();
-            }
-        }
-    }
+    private protected override void ReleaseKey() => _objects.Dispose();
 
     private static byte[] Derive(
         ECDiffieHellman ownKey,
@@ -174,15 +175,6 @@ public sealed class DecryptionKey : TokenKey
 
     private static ArgumentException NewKeyError(JsonWebKey key, string problem, Exception? cause = null) =>
         new($"The key '{key.Kid}' with alg '{key.Alg}' cannot decrypt: {problem}.", nameof(key), cause);
-
-    private TResult Use<TResult>(Func<ECDiffieHellman, TResult> use)
-    {
-        lock (_key)
-        {
-            ObjectDisposedException.ThrowIf(_isReleased, this);
-            return use(_key);
-        }
-    }
 
     /// <summary>Whether the private part agrees with another key on the same secret as the public part does.</summary>
     private bool HasItsPrivatePart()
@@ -195,7 +187,7 @@ public sealed class DecryptionKey : TokenKey
         byte[] derived = [];
         try
         {
-            derived = Use(own => Derive(own, otherPublicKey, [], []));
+            derived = _objects.Use(own => Derive(own, otherPublicKey, [], []));
             return CryptographicOperations.FixedTimeEquals(derived, expected);
         }
         catch (Exception e) when (e is CryptographicException or InvalidOperationException)
