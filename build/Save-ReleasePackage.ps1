@@ -12,8 +12,8 @@ Then it checks four things:
 
 - The packages belong together, as Test-ReleasePackage.ps1 says, and the repository does not have the tag yet.
 - The feed does not have this version yet. When a job failed after it published one of the packages, it can run again:
-  a package on the feed is fine when it holds the same files as the one of this release. Every file inside the two is
-  compared, by its path and its content, and not the archive around them, because GitHub does not promise to keep that.
+  a package on the feed is fine when it is the same as the one of this release, as Compare-PublishedPackage.ps1 says,
+  and when this workflow run published it.
 - .github/workflows is the same at the commit and on master. GitHub needs that to create the GitHub release.
 - The newest status release/security-review of the commit is a success that the owner set.
 
@@ -56,8 +56,9 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $owner = 'IronSloth'
 $repository = "$owner/IdentityModel-Supa"
-$feed = "https://nuget.pkg.github.com/$owner/index.json"
 $approvalContext = 'release/security-review'
+
+. (Join-Path -Path $PSScriptRoot -ChildPath 'Compare-PublishedPackage.ps1')
 
 function Get-GitHubItem {
     <#
@@ -91,51 +92,19 @@ function Get-WorkflowHash {
     $folder.sha
 }
 
-function Save-PublishedPackage {
+function Get-PublishStart {
     <#
     .SYNOPSIS
-    Downloads a package from the feed.
-    .PARAMETER Id
-    The name of the package.
-    .PARAMETER Destination
-    The file to write.
+    Gives the time when the job publish of this workflow run started for the first time, or nothing before that.
+    .DESCRIPTION
+    A job without a runner never started. Outside a workflow run there is no such job either.
     .EXAMPLE
-    Save-PublishedPackage -Id 'Some.Package' -Destination some.nupkg
+    Get-PublishStart
     #>
-    param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Destination)
-
-    $token = & gh auth token
-    if ($LASTEXITCODE -ne 0) { throw 'gh has no login for the feed.' }
-    $login = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${owner}:$token"))
-    $request = @{ Headers = @{ Authorization = "Basic $login" }; TimeoutSec = 60; MaximumRetryCount = 2; RetryIntervalSec = 5 }
-
-    $index = (Invoke-WebRequest -Uri $feed @request).Content | ConvertFrom-Json
-    $address = ($index.resources | Where-Object { $_.'@type' -eq 'PackageBaseAddress/3.0.0' }).'@id'.TrimEnd('/')
-    $name = $Id.ToLowerInvariant()
-    Invoke-WebRequest -Uri "$address/$name/$Version/$name.$Version.nupkg" -OutFile $Destination @request
-}
-
-function Get-PackageContent {
-    <#
-    .SYNOPSIS
-    Gives one text for all files in a package: the path and the SHA-256 hash of each.
-    .PARAMETER Path
-    The package.
-    .EXAMPLE
-    Get-PackageContent -Path some.nupkg
-    #>
-    param([Parameter(Mandatory)][string]$Path)
-
-    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Path).Path)
-    try {
-        $lines = foreach ($entry in $archive.Entries) {
-            $stream = $entry.Open()
-            try { "$($entry.FullName) $([Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($stream)))" }
-            finally { $stream.Dispose() }
-        }
-        ($lines | Sort-Object -CaseSensitive) -join "`n"
-    }
-    finally { $archive.Dispose() }
+    if (-not $env:GITHUB_RUN_ID) { return }
+    (Get-GitHubItem -Address "repos/$repository/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=all&per_page=100").jobs |
+        Where-Object { $_.name -ceq 'publish' -and $_.runner_id } | ForEach-Object { $_.started_at } |
+        Sort-Object | Select-Object -First 1
 }
 
 $runs = (Get-GitHubItem -Address "repos/$repository/actions/workflows/ci.yml/runs?head_sha=$Sha&event=push&branch=master&per_page=100").workflow_runs
@@ -154,24 +123,24 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 
 $alreadyThere = @(foreach ($package in Get-ChildItem -LiteralPath $Path -File -Filter '*.nupkg') {
         $id = $package.Name.Substring(0, $package.Name.Length - ".$Version.nupkg".Length)
-        $published = Get-GitHubItem -Address "users/$owner/packages/nuget/$id/versions?per_page=100"
-        if (@($published | Where-Object { $_.name -eq $Version }).Count -eq 0) { continue }
+        $published = Get-GitHubItem -Address "users/$owner/packages/nuget/$id/versions?per_page=100" |
+            Where-Object { $_.name -eq $Version } | Select-Object -First 1
+        if (-not $published) { continue }
 
-        # The first attempt of a workflow run has published nothing yet. The checks after publishing need the packages
-        # and the approval to be of one run, so another run cannot finish what an earlier one began.
-        if ($env:GITHUB_RUN_ATTEMPT -eq '1') {
-            throw "The feed already has $id $Version from before this run. When an earlier run of this release published it, " +
-            'run the failed jobs of that run again, and start no new one: gh run rerun <run> --failed.'
+        $result = Compare-PublishedPackage -Package $package -Version $Version
+        if (-not $result.IsThere) { throw "GitHub lists $id $Version, but the feed does not give it. Run the failed job again later." }
+        if (-not $result.IsSame) {
+            throw "The feed already has $id $Version, and it is not the package of this release. The owner has to look at the feed."
         }
 
-        $copy = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "published-$([guid]::NewGuid().ToString('n')).nupkg"
-        try {
-            Save-PublishedPackage -Id $id -Destination $copy
-            $isSame = (Get-PackageContent -Path $copy) -ceq (Get-PackageContent -Path $package.FullName)
+        # The checks after publishing need the packages and the approval to be of one run, so another run cannot finish
+        # what an earlier one began. They compare the same two times.
+        $start = Get-PublishStart
+        if (-not $start -or $published.created_at -lt $start) {
+            throw "The feed already has $id $Version from before this run published anything. Run the failed jobs of the run " +
+            'that published it again, and start no new one: gh run rerun <run> --failed.'
         }
-        finally { Remove-Item -LiteralPath $copy -Force -ErrorAction Ignore }
-        if (-not $isSame) { throw "The feed already has $id $Version, and it is not the package of this release." }
-        $id
+        "$id ($($result.Match))"
     })
 
 # GitHub refuses a GitHub release on a commit whose workflow files differ from those on master, when the token is the

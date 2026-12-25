@@ -80,16 +80,18 @@ Describe 'Get-SpeedCodeHash' {
 
 Describe 'The files of a release' {
     # A stand-in for gh answers from Answers, by a part of the address, and the longest part that fits wins. An address
-    # without an answer does not exist. A stand-in for the feed gives the packages in the folder Published.
+    # without an answer does not exist. A stand-in for the feed gives the packages in the folder Published. Nothing here
+    # waits: a script that would sleep runs Later instead.
     BeforeAll {
+        . (Join-Path -Path $build -ChildPath 'Compare-PublishedPackage.ps1')
         $script:sha = 'a' * 40
         $script:newer = 'c' * 40
         $script:names = 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore'
         $script:previous = @{}
-        foreach ($name in 'gh', 'Invoke-WebRequest') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
-        $script:previousAttempt = $env:GITHUB_RUN_ATTEMPT
+        foreach ($name in 'gh', 'Invoke-WebRequest', 'Start-Sleep') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
+        $script:previousRun = $env:GITHUB_RUN_ID
 
-        $github = @{}
+        $github = @{ Later = {} }
         $script:github = $github
         Set-Item -Path 'Function:global:gh' -Value {
             $global:LASTEXITCODE = 0
@@ -112,28 +114,35 @@ Describe 'The files of a release' {
             }
             if ($address -cne $address.ToLowerInvariant()) { throw "The feed does not know $address." }
             $file = Join-Path -Path $github.Published -ChildPath ($address -split '/')[-1]
+            if (-not (Test-Path -LiteralPath $file)) { return @{ StatusCode = 404 } }
             Copy-Item -LiteralPath $file -Destination $args[[Array]::IndexOf($args, '-OutFile') + 1]
+            @{ StatusCode = 200 }
         }.GetNewClosure()
+        Set-Item -Path 'Function:global:Start-Sleep' -Value { & $github.Later }.GetNewClosure()
+
+        function Save-Archive {
+            # Writes an archive with the given files, each as a path and its text. A path can come twice.
+            param([string]$Path, [object[]]$File, [datetime]$Time = '2027-01-01')
+
+            $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
+            foreach ($item in $File) {
+                $entry = $archive.CreateEntry($item[0])
+                $entry.LastWriteTime = $Time
+                $writer = [IO.StreamWriter]::new($entry.Open())
+                $writer.Write($item[1])
+                $writer.Dispose()
+            }
+            $archive.Dispose()
+        }
 
         function Save-MadeUpPackage {
             # Writes a package with one assembly. The time is only in the archive, and not in a file of the package.
             param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01')
 
             $dependency = $Id -like '*AspNetCore' ? "<dependency id=`"$($names[0])`" version=`"$Need`" />" : ''
-            $content = [ordered]@{
-                "$Id.nuspec"          = "<package><metadata><id>$Id</id><version>1.0.0</version><repository commit=`"$Commit`" />" +
-                "<dependencies>$dependency</dependencies></metadata></package>"
-                "lib/net11.0/$Id.dll" = $Code
-            }
-            $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
-            foreach ($name in $content.Keys) {
-                $entry = $archive.CreateEntry($name)
-                $entry.LastWriteTime = $Time
-                $writer = [IO.StreamWriter]::new($entry.Open())
-                $writer.Write($content[$name])
-                $writer.Dispose()
-            }
-            $archive.Dispose()
+            $details = "<package><metadata><id>$Id</id><version>1.0.0</version><repository commit=`"$Commit`" />" +
+            "<dependencies>$dependency</dependencies></metadata></package>"
+            Save-Archive -Path $Path -Time $Time -File @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
         }
 
         function ConvertTo-Status {
@@ -163,13 +172,25 @@ Describe 'The files of a release' {
         @{ Name = 'refused when they come from another commit'; Problem = 'and not aaaa'; Change = { $package.Commit = 'b' * 40 } }
 
         @{ Name = 'ready when an earlier attempt published one of them'; Problem = ''
-            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0"}]'; $package.Feed = "already has the same $($names[0])." }
+            Change = {
+                $answers['IdentityModel/versions'] = '[{"name":"0.9.0","created_at":"2026-01-01T10:00:00Z"},{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'
+                $package.Feed = "already has the same $($names[0]) (file by file, in another archive)."
+            }
         }
         @{ Name = 'refused when the feed has another package of that version'; Problem = 'and it is not the package of this release'
-            Change = { $answers['AspNetCore/versions'] = '[{"name":"1.0.0"}]'; $package.PublishedCode = 'other code' }
+            Change = { $answers['AspNetCore/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'; $package.PublishedCode = 'other code' }
         }
         @{ Name = 'refused when the feed had one of them before this run'; Problem = 'already has ValhallaTech.Security.IdentityModel 1.0.0 from before this run'
-            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0"}]'; $env:GITHUB_RUN_ATTEMPT = '1' }
+            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T09:00:00Z"}]' }
+        }
+        @{ Name = 'refused when another run published one of them while this one waited'; Problem = 'already has ValhallaTech.Security.IdentityModel 1.0.0 from before this run'
+            Change = {
+                $answers['IdentityModel/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'
+                $answers['runs/11/jobs'] = '{"jobs":[{"name":"gates","runner_id":5,"started_at":"2027-01-01T10:30:00Z"},{"name":"publish","runner_id":0,"started_at":"2027-01-01T10:00:00Z"}]}'
+            }
+        }
+        @{ Name = 'refused when GitHub lists one of them and the feed does not give it'; Problem = 'but the feed does not give it'
+            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'; $package.Hidden = $true }
         }
 
         @{ Name = 'ready when master moved on with the same workflow files'; Problem = ''
@@ -201,9 +222,12 @@ Describe 'The files of a release' {
             "contents/.github?ref=$sha"   = '[{"name":"dependabot.yml","sha":"0000"},{"name":"workflows","sha":"1111"}]'
             "contents/.github?ref=$newer" = '[{"name":"workflows","sha":"1111"}]'
             "commits/$sha/statuses"       = ConvertTo-Status -State 'success' -Hour '10'
+            # The job publish ran twice, and the first time counts.
+            'runs/11/jobs'                = '{"jobs":[{"name":"publish","runner_id":5,"started_at":"2027-01-01T11:00:00Z"},' +
+            '{"name":"publish","runner_id":5,"started_at":"2027-01-01T10:10:00Z"},{"name":"gates","runner_id":5,"started_at":"2027-01-01T08:00:00Z"}]}'
         }
-        $package = @{ Need = '[1.0.0]'; Commit = $sha; PublishedCode = 'code'; Feed = 'does not have 1.0.0 yet' }
-        $env:GITHUB_RUN_ATTEMPT = '2'
+        $package = @{ Need = '[1.0.0]'; Commit = $sha; PublishedCode = 'code'; Feed = 'does not have 1.0.0 yet'; Hidden = $false }
+        $env:GITHUB_RUN_ID = '11'
         $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
         try {
             . $Change
@@ -212,6 +236,7 @@ Describe 'The files of a release' {
             foreach ($id in $names) {
                 $same = @{ Id = $id; Commit = $package.Commit; Need = $package.Need }
                 Save-MadeUpPackage -Path (Join-Path -Path $made -ChildPath "$id.1.0.0.nupkg") @same
+                if ($package.Hidden) { continue }
                 $published = Join-Path -Path $github.Published -ChildPath "$($id.ToLowerInvariant()).1.0.0.nupkg"
                 Save-MadeUpPackage -Path $published -Code $package.PublishedCode -Time '2027-02-02' @same
             }
@@ -223,10 +248,84 @@ Describe 'The files of a release' {
             $exitCode = $LASTEXITCODE
         }
         catch { $output = $_.Exception.Message; $exitCode = 1 }
-        finally { $env:GITHUB_RUN_ATTEMPT = $previousAttempt }
+        finally { $env:GITHUB_RUN_ID = $previousRun }
 
         $exitCode | Should-Be ($Problem ? 1 : 0) -Because $output
         $output.Contains($Problem ? $Problem : "the feed $($package.Feed)") | Should-Be $true -Because $output
+    }
+
+    # The package that CI built holds lib/a.dll with the text one, and lib/b.dll with the text two.
+    It 'a package on the feed with <Name> is <Expected>' -ForEach @(
+        @{ Name = 'the same bytes'; Expected = 'the same (byte for byte)'; Feed = $null }
+        @{ Name = 'the same files in another archive'; Expected = 'the same (file by file, in another archive)'; Feed = @('lib/b.dll', 'two'), @('lib/a.dll', 'one') }
+        @{ Name = 'a renamed file'; Expected = 'another one'; Feed = @('lib/c.dll', 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'an invisible character in a path'; Expected = 'another one'; Feed = @("lib/a`u{200B}.dll", 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'a path in capitals'; Expected = 'another one'; Feed = @('LIB/a.dll', 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'a line break in a path'; Expected = 'another one'; Feed = @("lib/a.dll`n", 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'two files in one path'; Expected = 'another one'; Feed = , @("lib/a.dll <hash of one>`nlib/b.dll", 'two') }
+        @{ Name = 'a missing file'; Expected = 'another one'; Feed = , @('lib/a.dll', 'one') }
+        @{ Name = 'an added file'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/c.dll', 'three') }
+        @{ Name = 'changed content'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'three') }
+        @{ Name = 'a path that stands twice'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/b.dll', 'two') }
+        @{ Name = 'another version only'; Expected = 'not there'; Feed = 'none' }
+    ) {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $built = Join-Path -Path $folder -ChildPath 'Some.Package.1.0.0.nupkg'
+        Save-Archive -Path $built -File @('lib/a.dll', 'one'), @('lib/b.dll', 'two')
+        $github.Published = (New-Item -ItemType Directory -Path (Join-Path -Path $folder -ChildPath 'feed')).FullName
+        $published = Join-Path -Path $github.Published -ChildPath 'some.package.1.0.0.nupkg'
+        if ($null -eq $Feed) { Copy-Item -LiteralPath $built -Destination $published }
+        elseif ($Feed -is [string]) { Copy-Item -LiteralPath $built -Destination $published.Replace('1.0.0', '1.0.1') }
+        else {
+            $hash = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('one')))
+            Save-Archive -Path $published -Time '2027-02-02' -File @($Feed | ForEach-Object { , @($_[0].Replace('<hash of one>', $hash), $_[1]) })
+        }
+
+        $result = Compare-PublishedPackage -Package (Get-Item -LiteralPath $built) -Version '1.0.0'
+
+        $answer = $result.IsSame ? "the same ($($result.Match))" : $result.IsThere ? 'another one' : 'not there'
+        $answer | Should-BeString $Expected -CaseSensitive
+        $result.Id | Should-BeString 'Some.Package' -CaseSensitive
+    }
+
+    # The feed was empty before the push. Core and AspNetCore say what it has after that, and Later what it gets while the
+    # script waits.
+    It 'after the push, the release <Name>' -ForEach @(
+        @{ Name = 'goes on when the feed has both packages'; Core = 'code'; AspNetCore = 'code'; Later = ''; WaitMinutes = 5; Expected = 'PASS PASS' }
+        @{ Name = 'stops when somebody else published a package first'; Core = 'other code'; AspNetCore = 'code'; Later = ''; WaitMinutes = 5
+            Expected = 'FAIL The feed has another ValhallaTech.Security.IdentityModel 1.0.0 PASS'
+        }
+        @{ Name = 'goes on when a package shows up late'; Core = 'code'; AspNetCore = ''; Later = 'code'; WaitMinutes = 5; Expected = 'PASS PASS' }
+        @{ Name = 'stops when the package that shows up late is another one'; Core = 'code'; AspNetCore = ''; Later = 'other code'; WaitMinutes = 5
+            Expected = 'PASS FAIL The feed has another ValhallaTech.Security.IdentityModel.AspNetCore 1.0.0'
+        }
+        @{ Name = 'stops when a package does not show up'; Core = 'code'; AspNetCore = ''; Later = ''; WaitMinutes = 0
+            Expected = 'PASS FAIL The feed does not show ValhallaTech.Security.IdentityModel.AspNetCore 1.0.0'
+        }
+    ) {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $feed = (New-Item -ItemType Directory -Path (Join-Path -Path $folder -ChildPath 'feed')).FullName
+        $github.Published = $feed
+        $publish = {
+            param([string]$Id, [string]$Code)
+            $target = Join-Path -Path $feed -ChildPath "$($Id.ToLowerInvariant()).1.0.0.nupkg"
+            if ($Code) { Save-MadeUpPackage -Path $target -Id $Id -Commit $sha -Need '[1.0.0]' -Code $Code }
+        }
+        foreach ($id in $names) {
+            Save-MadeUpPackage -Path (Join-Path -Path $folder -ChildPath "$id.1.0.0.nupkg") -Id $id -Commit $sha -Need '[1.0.0]'
+        }
+        & $publish $names[0] $Core
+        & $publish $names[1] $AspNetCore
+        $github.Later = { & $publish $names[1] $Later }
+        try {
+            $output = @(& (Join-Path -Path $build -ChildPath 'Test-PublishedPackage.ps1') -PackagePath $folder -Version 1.0.0 -WaitMinutes $WaitMinutes)
+            $exitCode = $LASTEXITCODE
+        }
+        finally { $github.Later = {} }
+
+        $lines = $output | ForEach-Object { $_ -match '^(PASS|FAIL)   (The feed (?:has another|does not show) \S+ 1\.0\.0)?' ? $Matches[0].Trim() -replace '\s+', ' ' : $_ }
+        $lines -join ' ' | Should-BeString $Expected -CaseSensitive
+        $exitCode | Should-Be ($Expected -eq 'PASS PASS' ? 0 : 1)
     }
 
     # What each attempt left for a system: a report that is good, void or expired, or none. Gone is a report that GitHub

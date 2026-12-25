@@ -128,15 +128,14 @@ jobs:
         env:
           NUGET_AUTH_TOKEN: ${{ github.token }}
 
-      # Again, because the approval can come much later. After this step, only the feed itself can refuse a package. It
-      # also makes sure that a package that an earlier attempt already published is the same as the one here.
+      # Again, because the approval can come much later. After this step, only the feed itself can refuse a package.
       - name: Get the packages that CI built and tested
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./build/Save-ReleasePackage.ps1 -Sha $env:GITHUB_SHA -Version $env:RELEASE_VERSION -Path artifacts/release
 
       # The core package first, because the other one needs it. The login is in the nuget.config that setup-dotnet wrote.
-      # A duplicate is fine: it was compared in the step before, or it comes from an attempt here that seemed to fail.
+      # A duplicate is no failure here, because the next step looks at what the feed has in the end.
       - name: Publish the packages
         run: |
           foreach ($id in 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore') {
@@ -149,6 +148,12 @@ jobs:
               Start-Sleep -Seconds 15
             }
           }
+
+      # Nothing after this job runs unless the feed has exactly the packages that CI built.
+      - name: Compare the published packages with those of CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./build/Test-PublishedPackage.ps1 -PackagePath artifacts/release -Version $env:RELEASE_VERSION
 
   # Installs the published packages and runs a program that uses them, so it can only read.
   published-checks:
