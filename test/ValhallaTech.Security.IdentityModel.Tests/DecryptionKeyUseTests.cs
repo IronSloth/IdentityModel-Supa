@@ -143,6 +143,20 @@ public class DecryptionKeyUseTests
         Open(reader, token).Should().BeNull();
     }
 
+    /// <summary>Only the caller can cancel a check. A cancellation inside the key object is an error like any other.</summary>
+    [Fact(DisplayName = "DecryptionKey: opens nothing when the key object throws a cancellation of its own")]
+    public void Should_OpenNothing_When_TheObjectThrowsACancellation()
+    {
+        using var key = new WatchedKey();
+        using var decryptionKey = DecryptionKey.FromECDiffieHellman(key, "enc-1");
+        var reader = new EncryptedTokenReader([decryptionKey]);
+        string token = TestEncryption.Seal(key, "enc-1", Content);
+        Open(reader, token).Should().Be(Content);
+        key.Agree = _ => throw new OperationCanceledException("The key's own wait ended.");
+
+        Open(reader, token).Should().BeNull();
+    }
+
     /// <summary>Some keys never leave the place that holds them.</summary>
     [Fact(DisplayName = "DecryptionKey: says so when the key object does not give out its private part")]
     public async Task Should_ThrowNotSupported_When_ThePrivatePartCannotBeExported()

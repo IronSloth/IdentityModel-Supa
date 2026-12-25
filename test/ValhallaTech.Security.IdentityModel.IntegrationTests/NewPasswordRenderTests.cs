@@ -37,6 +37,15 @@ public class NewPasswordRenderTests
         AssertPasswordInputWithoutValue(html, "TypedPassword");
     }
 
+    /// <summary>A tag with the attribute <c>type="text"</c> still renders a password input without a value.</summary>
+    [Fact]
+    public async Task Should_RenderPasswordInputWithoutValue_When_TheTagAsksForText()
+    {
+        string html = await PostAsync("TextPassword", TestContext.Current.CancellationToken);
+
+        AssertPasswordInputWithoutValue(html, "TextPassword");
+    }
+
     /// <summary>The input keeps its name, its id and the attributes that come from the property's validation rules.</summary>
     [Fact]
     public async Task Should_RenderNameIdAndValidationAttributes_When_PropertyHasValidationRules()

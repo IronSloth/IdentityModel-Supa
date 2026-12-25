@@ -58,7 +58,7 @@ internal static class CallerAddress
     /// <para>
     /// Dot segments must be in both paths or in none. <see cref="Read"/> gives no address for a path with dot segments when
     /// the request has a path base (from <c>UsePathBase</c>, <c>Map</c> or a proxy's prefix), or when its target is a whole
-    /// address. Such a request is refused, also when its proof has the same dot segments.
+    /// address. Such a request is refused, even when its proof has the same dot segments.
     /// </para>
     /// </remarks>
     /// <param name="address">The address that <see cref="Read"/> gave.</param>

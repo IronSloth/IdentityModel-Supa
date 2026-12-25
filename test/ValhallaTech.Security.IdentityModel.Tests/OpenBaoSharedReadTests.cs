@@ -77,6 +77,105 @@ public class OpenBaoSharedReadTests
     }
 
     /// <summary>
+    /// The key is rotated twice while one caller makes a token. The kept details then hold version 2, which OpenBao has
+    /// refused too, so the caller with version 1 waits for the read that the refusal of version 2 started.
+    /// </summary>
+    [Fact(DisplayName = "OpenBao shared read: callers that were refused with different versions share one new read")]
+    public async Task Should_ShareOneRead_When_TwoVersionsAreRefused()
+    {
+        using var openBao = new VersionedOpenBao();
+        Stop? credential = null;
+        OpenBaoOptions options = openBao.NewOptions();
+        options.GetToken = async _ =>
+        {
+            await (credential?.HoldAsync() ?? Task.CompletedTask);
+            return VersionedOpenBao.Credential;
+        };
+        using var key = new OpenBaoSigningKey(options, new FakeTimeProvider(TestClock.s_noon));
+        await MakeTokenAsync(key);
+
+        // This caller takes version 1 from the kept details, and waits before it asks for a signature.
+        var beforeSigning = new Stop();
+        credential = beforeSigning;
+        Task<string> withVersion1 = MakeTokenAsync(key);
+        await beforeSigning.WaitUntilReachedAsync(1);
+        credential = null;
+
+        openBao.LatestVersion = 2;
+        openBao.FirstSigningVersion = 2;
+        ShouldBeSignedByVersion2(openBao, await MakeTokenAsync(key));
+        openBao.LatestVersion = 3;
+        openBao.FirstSigningVersion = 3;
+        var newRead = new Stop();
+        openBao.OnAnswer = HoldReads(newRead);
+        Task<string> withVersion2 = MakeTokenAsync(key);
+        await newRead.WaitUntilReachedAsync(1);
+
+        int signsBefore = openBao.Signs;
+        beforeSigning.Open();
+        await WaitUntilAsync(() => openBao.Signs > signsBefore);
+        await Task.WhenAny(withVersion1, Task.Delay(TimeSpan.FromMilliseconds(200), TestContext.Current.CancellationToken));
+        withVersion1.IsCompleted.Should().BeFalse("it waits for the read that is running");
+        openBao.Signs.Should().Be(signsBefore + 1, "version 2 is refused already, so nobody asks for it again");
+        newRead.Open();
+
+        string[] tokens = await Task.WhenAll(withVersion1, withVersion2)
+            .WaitAsync(s_longWait, TestContext.Current.CancellationToken);
+        tokens.Should().AllSatisfy(token => VersionedOpenBao.Read(token).Should().Be((openBao.KeyIdOf(3), 3)));
+        openBao.Reads.Should().Be(3, "the first token and each rotation need one");
+    }
+
+    /// <summary>
+    /// The refusals of version 1 are two, with a read between them that no refusal started. That read can still give
+    /// version 1, so the second refusal starts a new one, although an earlier read followed a refusal of version 1.
+    /// </summary>
+    [Fact(DisplayName = "OpenBao shared read: a refused caller does not join a read that no refusal started")]
+    public async Task Should_StartANewRead_When_TheRunningOneFollowsNoRefusal()
+    {
+        using var openBao = new VersionedOpenBao();
+        var clock = new FakeTimeProvider(TestClock.s_noon);
+        Stop? credential = null;
+        OpenBaoOptions options = openBao.NewOptions();
+        options.GetToken = async _ =>
+        {
+            await (credential?.HoldAsync() ?? Task.CompletedTask);
+            return VersionedOpenBao.Credential;
+        };
+        using var key = new OpenBaoSigningKey(options, clock);
+        await MakeTokenAsync(key);
+        openBao.FirstSigningVersion = 2;
+        Func<Task> firstRefusal = () => MakeTokenAsync(key);
+        await firstRefusal.Should().ThrowAsync<InvalidOperationException>("there is no version 2 yet");
+        openBao.FirstSigningVersion = 1;
+
+        // This caller takes version 1 from the kept details, and waits before it asks for a signature.
+        clock.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromSeconds(1));
+        var beforeSigning = new Stop();
+        credential = beforeSigning;
+        Task<string> refused = MakeTokenAsync(key);
+        await beforeSigning.WaitUntilReachedAsync(1);
+        credential = null;
+
+        // The kept details are too old now, so this caller starts a read. OpenBao still answers with version 1.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var olderRead = new Stop();
+        openBao.OnAnswer = HoldReads(olderRead);
+        Task<string> early = MakeTokenAsync(key);
+        await olderRead.WaitUntilReachedAsync(1);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        openBao.LatestVersion = 2;
+        openBao.FirstSigningVersion = 2;
+        openBao.OnAnswer = null;
+        beforeSigning.Open();
+
+        ShouldBeSignedByVersion2(openBao, await refused.WaitAsync(s_longWait, TestContext.Current.CancellationToken));
+        olderRead.Open();
+        ShouldBeSignedByVersion2(openBao, await early.WaitAsync(s_longWait, TestContext.Current.CancellationToken));
+        openBao.Reads.Should().Be(4, "the first token, both refusals and the older read each need one");
+    }
+
+    /// <summary>
     /// The library looks at the error of everything that it waited for, also when the caller gave up before. .NET then has
     /// no unobserved error to report.
     /// </summary>

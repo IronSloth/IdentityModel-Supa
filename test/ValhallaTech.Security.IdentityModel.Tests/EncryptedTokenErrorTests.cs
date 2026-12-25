@@ -11,7 +11,7 @@ namespace ValhallaTech.Security.IdentityModel.Tests;
 
 /// <summary>
 /// Tests the error of an encrypted token. One that does not open always has the same error. Once it opened, the error is
-/// that of the token inside.
+/// that of the token inside, and an encrypted token inside has an error of its own.
 /// </summary>
 public sealed class EncryptedTokenErrorTests : IDisposable
 {
@@ -119,17 +119,21 @@ public sealed class EncryptedTokenErrorTests : IDisposable
     }
 
     /// <summary>An encrypted token holds a signed one. A second encrypted token inside is not opened.</summary>
-    [Fact(DisplayName = "Encrypted token error: is the one for decryption for an encrypted token inside another one")]
-    public async Task Should_GiveTheOneError_When_AnotherEncryptedTokenIsInside()
+    [Fact(DisplayName = "Encrypted token error: says that an encrypted token holds another one")]
+    public async Task Should_SayWhatIsInside_When_AnotherEncryptedTokenIsInside()
     {
+        const string Expected = "The encrypted token holds another encrypted token, and only a signed one is allowed.";
         TokenValidator validator = NewValidator();
         string inner = Seal(Good());
         (await CheckAsync(validator, inner)).IsValid.Should().BeTrue("the token inside alone is the control");
 
-        TokenCheckResult result = await CheckAsync(validator, Seal(inner));
+        TokenCheckResult nested = await CheckAsync(validator, Seal(inner));
+        TokenCheckResult malformed = await CheckAsync(validator, Seal("...."));
 
-        result.IsValid.Should().BeFalse();
-        result.Error.Should().Be(DecryptionError);
+        nested.IsValid.Should().BeFalse();
+        nested.Identity.Should().BeNull();
+        nested.Error.Should().Be(Expected);
+        malformed.Error.Should().Be(Expected, "the outer token opened here too");
     }
 
     /// <summary>The validator copies its settings when it is built.</summary>
@@ -147,13 +151,16 @@ public sealed class EncryptedTokenErrorTests : IDisposable
         (await CheckAsync(NewValidator(), TestEncryption.Seal(later, "enc-2", Good()))).IsValid.Should().BeTrue();
     }
 
-    /// <summary>The API's log needs the issuer, and an encrypted token shows it only once it is open.</summary>
+    /// <summary>
+    /// The API's log needs the issuer, and an encrypted token shows it only once it is open. The text is the one of the
+    /// app's settings, and not the one that was read from the token.
+    /// </summary>
     [Fact(DisplayName = "TokenValidator: a result names the issuer whose rules checked the token")]
     public async Task Should_NameTheIssuer_When_ItsRulesCheckedTheToken()
     {
         TokenValidator validator = NewValidator();
 
-        (await CheckAsync(validator, Seal(Good()))).Issuer.Should().Be(TestToken.Issuer);
+        (await CheckAsync(validator, Seal(Good()))).Issuer.Should().BeSameAs(_options.Issuer);
         (await CheckAsync(validator, Seal(Sign(header => header["kid"] = "k2")))).Issuer.Should().Be(TestToken.Issuer);
         (await CheckAsync(validator, Seal(Sign(claims: claims => claims["iss"] = "https://x.test")))).Issuer.Should().BeNull();
     }

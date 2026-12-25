@@ -73,6 +73,7 @@ internal sealed class TrustedIssuer
             IsValid = error is null,
             Identity = identity,
             Error = error,
+            Issuer = _issuer,
             IssuerUnavailable = lookup.HasLastReadFailed,
             IssuerReadNumber = lookup.ReadNumber,
         };

@@ -106,7 +106,8 @@ public class ApiLogTests
 
         answers.Append(later).Should().AllBeEquivalentTo(ApiAnswer.Refused);
         between.Should().Be(ApiAnswer.Accepted);
-        log.PackageEvents.Should().ContainSingle(entry => entry.Level >= LogLevel.Warning)
-            .Which.Level.Should().Be(LogLevel.Warning);
+        LogEvent warning = log.PackageEvents.Should().ContainSingle(entry => entry.Level >= LogLevel.Warning).Which;
+        warning.Level.Should().Be(LogLevel.Warning);
+        warning.Text.Should().Contain($"issuer {Provider} could not be read").And.NotContain(TokenScenario.Issuer);
     }
 }

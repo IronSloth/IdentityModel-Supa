@@ -31,13 +31,16 @@ internal sealed record IssuerSettings(
         options.MetadataAddress);
 
     /// <summary>Takes the settings of an outside provider.</summary>
-    internal static IssuerSettings OfOutsideProvider(OutsideProvider provider) => new(
-        provider.Issuer,
-        new HashSet<string> { provider.Algorithm },
-        provider.TokenType,
-        provider.Keys,
-        nameof(provider.Keys),
-        provider.MetadataAddress);
+    /// <exception cref="ArgumentException">The entry is null. The message names the setting that holds it.</exception>
+    internal static IssuerSettings OfOutsideProvider(OutsideProvider provider) => provider is null
+        ? throw new ArgumentException($"{nameof(TokenValidatorOptions.OutsideProviders)} holds an entry that is null.")
+        : new IssuerSettings(
+            provider.Issuer,
+            new HashSet<string> { provider.Algorithm },
+            provider.TokenType,
+            provider.Keys,
+            nameof(provider.Keys),
+            provider.MetadataAddress);
 
     /// <summary>Checks and copies the settings.</summary>
     /// <exception cref="ArgumentException">A setting is not allowed, or contradicts another one. The message names it.</exception>

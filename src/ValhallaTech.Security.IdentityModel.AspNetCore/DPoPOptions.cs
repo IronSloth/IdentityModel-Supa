@@ -16,7 +16,9 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore;
 /// header of the caller on.
 /// </para>
 /// <para>
-/// Behind a proxy that sends the caller's host in <c>X-Forwarded-Host</c> instead, the app must set
+/// Behind a proxy that sends the caller's host in <c>X-Forwarded-Host</c> instead, the app must call
+/// <c>UseForwardedHeaders()</c> before <c>UseAuthentication()</c>, and add <c>ForwardedHeaders.XForwardedHost</c> to
+/// <see cref="ForwardedHeadersOptions.ForwardedHeaders"/>. It must also set
 /// <see cref="ForwardedHeadersOptions.AllowedHosts"/> to the API's own names, and the addresses of its proxies in
 /// <see cref="ForwardedHeadersOptions.KnownProxies"/> or <see cref="ForwardedHeadersOptions.KnownIPNetworks"/>.
 /// ASP.NET Core checks <see cref="HostFilteringOptions.AllowedHosts"/> before it reads that header, so that list then also
@@ -37,7 +39,7 @@ public sealed class DPoPOptions
     public Func<IServiceProvider, IDPoPProofRecord>? SharedProofRecord { get; set; }
 
     /// <summary>
-    /// States that only one copy of the API runs at any time, also while a new version replaces the old one. The proofs are
+    /// States that only one copy of the API runs at any time, even while a new version replaces the old one. The proofs are
     /// then remembered in the app's memory, and a restart forgets them. False by default.
     /// </summary>
     /// <remarks>

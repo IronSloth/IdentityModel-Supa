@@ -317,6 +317,11 @@ internal sealed class OpenBaoServer : IAsyncDisposable
                 RedirectStandardError = true,
             },
         };
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            process.StartInfo.KillOnParentExit = true; // A test host that is ended cannot stop the server itself.
+        }
+
         process.OutputDataReceived += (_, line) => _output.Enqueue(line.Data ?? string.Empty);
         process.ErrorDataReceived += (_, line) => _output.Enqueue(line.Data ?? string.Empty);
         try

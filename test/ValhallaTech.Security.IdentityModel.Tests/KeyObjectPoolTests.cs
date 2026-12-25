@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Moq;
+using Moq.Protected;
 using Xunit;
 
 namespace ValhallaTech.Security.IdentityModel.Tests;
@@ -86,6 +87,26 @@ public sealed class KeyObjectPoolTests : IDisposable
         KeyObjectPool.WithCopiesOf(key.Object).Dispose();
 
         exported.D.Should().OnlyContain(value => value == 0);
+    }
+
+    /// <summary>The pool owns the key from the call on, so a key that cannot be copied is freed at once.</summary>
+    [Theory(DisplayName = "KeyObjectPool: frees the key at once when it cannot be copied because")]
+    [InlineData(false, Label = "it does not give out its private part")]
+    [InlineData(true, Label = "its parts make no key")]
+    public void Should_FreeTheKey_When_ItCannotBeCopied(bool isExported)
+    {
+        Assert.SkipWhen(isExported && Environment.ProcessorCount == 1, "One processor needs no copy.");
+        using ECDiffieHellman real = TestEncryption.NewP384();
+        ECParameters exported = real.ExportParameters(includePrivateParameters: true);
+        exported.Q.Y = exported.Q.X;
+        var key = new Mock<ECDiffieHellman>();
+        key.Setup(own => own.ExportParameters(true))
+            .Returns(() => isExported ? exported : throw new CryptographicException("This key stays where it is."));
+
+        Action act = () => KeyObjectPool.WithCopiesOf(key.Object);
+
+        act.Should().Throw<CryptographicException>();
+        key.Protected().Verify("Dispose", Times.Once(), ItExpr.IsAny<bool>());
     }
 
     /// <summary>

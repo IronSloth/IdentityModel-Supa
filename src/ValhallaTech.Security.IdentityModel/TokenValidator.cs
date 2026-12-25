@@ -18,6 +18,9 @@ public sealed class TokenValidator
     /// <summary>The one error for every token of 5 parts that does not open, whatever the cause.</summary>
     private const string DecryptionError = "The token could not be decrypted.";
 
+    /// <summary>The error for an encrypted token that opened, and that holds another one.</summary>
+    private const string NestedError = "The encrypted token holds another encrypted token, and only a signed one is allowed.";
+
     private readonly Dictionary<string, TrustedIssuer> _issuers = new(StringComparer.Ordinal);
     private readonly EncryptedTokenReader _encryptedTokens;
 
@@ -85,14 +88,14 @@ public sealed class TokenValidator
 
             // From here on, the token inside is checked as one that arrives alone. It must be a signed one.
             token = content;
+            if (HasFiveParts(token))
+            {
+                return TokenCheckResult.Refused(NestedError);
+            }
+
             if (!TryReadForm(token, out form, out error))
             {
                 return TokenCheckResult.Refused(error);
-            }
-
-            if (form.Parts.Count == 5)
-            {
-                return TokenCheckResult.Refused(DecryptionError);
             }
         }
 
@@ -107,10 +110,10 @@ public sealed class TokenValidator
             return TokenCheckResult.Refused("The token's issuer is not trusted.");
         }
 
-        TokenCheckResult result = await issuer.CheckAsync(jwt, ct).ConfigureAwait(false);
-        result.Issuer = jwt.Issuer;
-        return result;
+        return await issuer.CheckAsync(jwt, ct).ConfigureAwait(false);
     }
+
+    private static bool HasFiveParts(string token) => token.AsSpan().Count('.') == 4;
 
     /// <summary>Checks the form. For a token of 5 parts, a wrong form is one more way in which it does not open.</summary>
     private static bool TryReadForm(
@@ -123,7 +126,7 @@ public sealed class TokenValidator
             return true;
         }
 
-        if (token.AsSpan().Count('.') == 4)
+        if (HasFiveParts(token))
         {
             error = DecryptionError;
         }

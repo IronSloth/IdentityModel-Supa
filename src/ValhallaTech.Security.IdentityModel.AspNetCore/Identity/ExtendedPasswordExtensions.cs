@@ -33,6 +33,12 @@ public static class ExtendedPasswordExtensions
     /// <para>
     /// The settings and the check are for every user type of the app. A second call starts from the settings of the
     /// first, and does not add the check again. So a later call for another user type changes the settings for all.
+    /// To give one user type neither of the two limits, set <c>Options</c> of its <c>UserManager</c> to an
+    /// <see cref="IdentityOptions"/> object of its own. That object starts from the defaults of ASP.NET Core, so copy every
+    /// other setting of the app into it, such as <see cref="PasswordOptions.RequiredLength"/> and
+    /// <see cref="IdentityOptions.Lockout"/>. The password settings in it must be an <see cref="ExtendedPasswordOptions"/>
+    /// object, with <see cref="ExtendedPasswordOptions.MaxLength"/> and
+    /// <see cref="ExtendedPasswordOptions.MaxConsecutiveChars"/> left null.
     /// </para>
     /// <para>
     /// Do not also add <see cref="ExtendedPasswordValidator{TUser}"/>, before or after this call, because each error

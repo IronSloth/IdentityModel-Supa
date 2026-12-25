@@ -38,19 +38,29 @@ internal sealed class KeyObjectPool : IDisposable
         new([key], s_turnsOfAppKeys.GetValue(key, static _ => new SemaphoreSlim(1)), isOwned: false);
 
     /// <summary>Holds a key of the library, with copies of it, so that there is one object for each processor.</summary>
-    /// <param name="key">The key with its private part. It is disposed with the pool.</param>
+    /// <param name="key">The key with its private part. It is disposed with the pool, or at once when this fails.</param>
     /// <exception cref="CryptographicException">The key cannot be copied.</exception>
     internal static KeyObjectPool WithCopiesOf(ECDiffieHellman key)
     {
         var keys = new ECDiffieHellman[Environment.ProcessorCount];
         keys[0] = key;
-        ECParameters parameters = key.ExportParameters(includePrivateParameters: true);
+        ECParameters parameters = default;
         try
         {
+            parameters = key.ExportParameters(includePrivateParameters: true);
             for (int i = 1; i < keys.Length; i++)
             {
                 keys[i] = ECDiffieHellman.Create(parameters);
             }
+        }
+        catch
+        {
+            foreach (ECDiffieHellman? made in keys)
+            {
+                made?.Dispose(); // Null for each copy that was not made.
+            }
+
+            throw;
         }
         finally
         {
