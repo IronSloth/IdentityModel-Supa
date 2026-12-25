@@ -13,7 +13,8 @@ namespace ReadmeExamples;
 /// </para>
 /// <para>
 /// In a readme, the line <c>&lt;!-- example: id --&gt;</c> comes before each C# block, with at most empty lines between them.
-/// A C# block is a fenced block whose language is <c>csharp</c>, <c>cs</c> or <c>c#</c>.
+/// A C# block is a fenced block or a <c>&lt;pre lang="..."&gt;</c> element whose language is <c>csharp</c>, <c>cs</c>,
+/// <c>c#</c>, <c>csx</c> or <c>cake</c>. A fence may follow the mark of a list item on its line.
 /// </para>
 /// <para>
 /// Line endings do not count. Nor does the indentation that all lines of a part, or of a block, share. Every other
@@ -24,8 +25,9 @@ internal static partial class ReadmeCheck
 {
     private const string RegionStart = "#region example: ";
     private const string RegionEnd = "#endregion";
+    private const string PreEnd = "</pre>";
 
-    private static readonly string[] s_csharpNames = ["csharp", "cs", "c#"];
+    private static readonly string[] s_csharpNames = ["csharp", "cs", "c#", "csx", "cake"];
 
     /// <summary>Reads the examples in one source file.</summary>
     /// <param name="source">The text of the file.</param>
@@ -116,14 +118,15 @@ internal static partial class ReadmeCheck
             }
 
             Match fence = Fence.Match(lines[i]);
-            bool isCSharp = fence.Success
-                && s_csharpNames.Contains(fence.Groups["language"].Value, StringComparer.OrdinalIgnoreCase);
+            Match opening = fence.Success ? fence : PreStart.Match(lines[i]);
+            bool isCSharp = opening.Success
+                && s_csharpNames.Contains(opening.Groups["language"].Value, StringComparer.OrdinalIgnoreCase);
             if (waiting is { } id && !isCSharp)
             {
                 blocks.Add(new Block(id.Line, id.Id, IsCSharp: false, string.Empty));
             }
 
-            if (!fence.Success)
+            if (!opening.Success)
             {
                 Match marker = Marker.Match(lines[i]);
                 waiting = marker.Success ? (marker.Groups["id"].Value, i + 1) : null;
@@ -131,15 +134,24 @@ internal static partial class ReadmeCheck
             }
 
             int start = i + 1;
-            int length = lines.Skip(start).TakeWhile(line => !IsEndOf(fence.Groups["fence"].Value, line)).Count();
+            string[] code;
+            if (fence.Success)
+            {
+                code = [.. lines.Skip(start).TakeWhile(line => !IsEndOf(fence.Groups["fence"].Value, line))];
+                i = start + code.Length;
+            }
+            else
+            {
+                code = ReadPre(lines[i][(opening.Index + opening.Length)..], lines[start..]);
+                i += code.Length - 1;
+            }
+
             if (isCSharp)
             {
-                string text = ToText(RemoveSharedIndentation(lines[start..(start + length)]));
-                blocks.Add(new Block(start, waiting?.Id, IsCSharp: true, text));
+                blocks.Add(new Block(start, waiting?.Id, IsCSharp: true, ToText(RemoveSharedIndentation(code))));
             }
 
             waiting = null;
-            i = start + length;
         }
 
         if (waiting is { } last)
@@ -156,6 +168,25 @@ internal static partial class ReadmeCheck
         string text = line.Trim(' ', '\t', '>');
 
         return text.Length >= fence.Length && text.All(character => character == fence[0]);
+    }
+
+    /// <summary>Reads a <c>pre</c> element up to its end tag, as it is written.</summary>
+    /// <param name="first">The rest of the line after the start tag.</param>
+    /// <param name="others">The lines after that one.</param>
+    private static string[] ReadPre(string first, string[] others)
+    {
+        var code = new List<string>();
+        foreach (string line in others.Prepend(first))
+        {
+            int end = line.IndexOf(PreEnd, StringComparison.OrdinalIgnoreCase);
+            code.Add(end < 0 ? line : line[..end]);
+            if (end >= 0)
+            {
+                break;
+            }
+        }
+
+        return [.. code];
     }
 
     private static string[] SplitLines(string text) => text.ReplaceLineEndings("\n").Split('\n');
@@ -188,8 +219,15 @@ internal static partial class ReadmeCheck
     [GeneratedRegex(@"^\s*<!-- example: (?<id>.+) -->\s*$")]
     private static partial Regex Marker { get; }
 
-    [GeneratedRegex(@"^[\s>]*(?<fence>`{3,}|~{3,})\s*(?<language>[A-Za-z#]*)")]
+    /// <summary>A line with a backtick after a fence of backticks is text with inline code, not the start of a block.</summary>
+    [GeneratedRegex(@"^(?:[\s>]|(?:[-*+]|[0-9]+[.)])\s)*(?<fence>`{3,}(?=[^`]*$)|~{3,})\s*(?<language>[A-Za-z#]*)")]
     private static partial Regex Fence { get; }
+
+    /// <summary>A backtick before the tag means that the line shows the tag itself.</summary>
+    [GeneratedRegex(
+        @"(?<!`)<pre\b[^>]*\slang\s*=\s*[""']?(?<language>[A-Za-z#]+)[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PreStart { get; }
 
     /// <summary>A C# block, or an example ID without one.</summary>
     /// <param name="Line">The line number of the fence, or of the ID when no C# block follows.</param>

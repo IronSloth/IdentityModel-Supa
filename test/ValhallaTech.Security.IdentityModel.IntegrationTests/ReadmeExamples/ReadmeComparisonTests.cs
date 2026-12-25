@@ -61,12 +61,17 @@ public class ReadmeComparisonTests
             "a block with an unknown ID",
             "<!-- example: three -->\n```csharp\nStop();\n```",
             "R.md, line 6: there is no example 'three'."),
-        Row("a C# block without an ID", "```C#\nStop();\n```", "R.md, line 5: a C# block has no example ID."),
+        Row("a C# block without an ID", "```C#\nStop();\n```", NoId(5)),
+        Row("a C# block on the line of a list item", "- ```csharp\n  Stop();\n  ```", NoId(5)),
+        Row("a C# block in a pre element", "<pre lang=\"csharp\">\nStop();\n</pre>", NoId(5)),
+        Row("a block of csx", "```csx\nStop();\n```", NoId(5)),
+        Row("a block of cake", "```cake\nStop();\n```", NoId(5)),
+        Row("a C# block after a line with inline triple backticks", "```Stop()``` stops.\n```csharp\nStop();\n```", NoId(6)),
         Row(
             "an ID that text separates from its block",
             "<!-- example: one -->\nText\n```cs\nStop();\n```",
             "R.md, line 5: no C# block follows the example ID 'one'.",
-            "R.md, line 7: a C# block has no example ID."),
+            NoId(7)),
         Row("an ID that is there twice", GoodBlock, "R.md, line 6: the example 'two' is there twice."),
     ];
 
@@ -176,6 +181,8 @@ public class ReadmeComparisonTests
 
         regions.Should().Equal(new Dictionary<string, string> { ["one"] = "Run(() =>\n{\n    Work();\n});" });
     }
+
+    private static string NoId(int line) => $"R.md, line {line}: a C# block has no example ID.";
 
     private static TheoryDataRow<string, string[]> Row(string kind, string content, params string[] expected) =>
         new(content, expected) { TestDisplayName = $"AC-60 readmes: the comparison finds {kind}", Label = string.Empty };

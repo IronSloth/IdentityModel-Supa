@@ -7,6 +7,7 @@ using ValhallaTech.Security.IdentityModel.IntegrationTests.Support;
 using Xunit;
 #region example: dpop-one-copy
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HostFiltering;
 using ValhallaTech.Security.IdentityModel.AspNetCore;
 
@@ -18,7 +19,10 @@ namespace ReadmeExamples;
 [Trait("AC", "AC-60")]
 public class DPoPOneCopyTests
 {
-    /// <summary>The API of the example accepts a proof once, and answers to its own host name only.</summary>
+    /// <summary>
+    /// The API of the example accepts a proof once, and answers to its own host name only. An endpoint that asks for nothing
+    /// needs a good token too.
+    /// </summary>
     [Fact(DisplayName = "AC-60 readme example dpop-one-copy: accepts a proof once and only for its own host")]
     public async Task Should_AcceptAProofOnce_When_TheExampleRuns()
     {
@@ -31,17 +35,29 @@ public class DPoPOneCopyTests
         (int Status, string Body) first = await SendAsync(api, "orders.example.com", request);
         (int Status, string Body) second = await SendAsync(api, "orders.example.com", request);
         (int otherHostStatus, string _) = await SendAsync(api, "other.example.com", NewRequest(caller, "other.example.com"));
+        (int Status, string Body) plainWithToken = await SendAsync(
+            api,
+            "orders.example.com",
+            NewRequest(caller, "orders.example.com", "plain"),
+            "plain");
+        (int Status, string Body) plainWithoutToken = await api.GetAsync("https://orders.example.com/plain", _ => { });
 
         first.Should().Be((StatusCodes.Status200OK, TokenScenario.Subject));
         second.Should().Be((StatusCodes.Status401Unauthorized, string.Empty));
         otherHostStatus.Should().Be(StatusCodes.Status400BadRequest);
+        plainWithToken.Should().Be((StatusCodes.Status200OK, "plain"));
+        plainWithoutToken.Should().Be((StatusCodes.Status401Unauthorized, string.Empty));
     }
 
-    private static DPoPRequest NewRequest(DPoPCaller caller, string host) =>
-        caller.RequestWith(caller.BoundToken(), proof => proof.WithClaim("htu", $"https://{host}/me"));
+    private static DPoPRequest NewRequest(DPoPCaller caller, string host, string path = "me") =>
+        caller.RequestWith(caller.BoundToken(), proof => proof.WithClaim("htu", $"https://{host}/{path}"));
 
-    private static Task<(int Status, string Body)> SendAsync(ExampleApp api, string host, DPoPRequest request) =>
-        api.GetAsync($"https://{host}/me", context =>
+    private static Task<(int Status, string Body)> SendAsync(
+        ExampleApp api,
+        string host,
+        DPoPRequest request,
+        string path = "me") =>
+        api.GetAsync($"https://{host}/{path}", context =>
         {
             context.Request.Headers.Authorization = request.Authorization;
             context.Request.Headers["DPoP"] = request.Proofs;
@@ -63,16 +79,21 @@ public class DPoPOneCopyTests
             options.Issuer = builder.Configuration["Tokens:Issuer"];
             options.Audience = builder.Configuration["Tokens:Audience"];
 
-            // Only for an API that never runs as two copies, also not while a new version replaces the old one.
+            // Only for an API that never runs as two copies, not even while a new version replaces the old one.
             options.DPoP = new DPoPOptions { RunsAsOneCopy = true };
             #endregion
             options.BackchannelHttpHandler = issuers;
             #region example: dpop-one-copy
         });
 
+        // Every endpoint needs a good token, unless it says AllowAnonymous().
+        builder.Services.AddAuthorizationBuilder()
+            .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+
         WebApplication app = builder.Build();
         app.MapGet("/me", (ClaimsPrincipal user) => user.FindFirst("sub")?.Value).RequireAuthorization();
         #endregion
+        app.MapGet("/plain", () => "plain");
         example.Attach(app);
         #region example: dpop-one-copy
         await app.RunAsync();
