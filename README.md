@@ -44,7 +44,7 @@ The library accepts a short, fixed list of algorithms, the house algorithms. The
 
 ### Set up the feed
 
-The packages are on the GitHub Packages feed of IronSloth. GitHub asks for a login on this feed, also to read.
+The packages are on the GitHub Packages feed of IronSloth. GitHub asks for a login on this feed, even to read.
 
 1. Make a GitHub personal access token (classic) with the one scope `read:packages`.
 2. Put it in the environment variable `GITHUB_PACKAGES_TOKEN`. Never write the token itself in a file of your repository.
@@ -93,6 +93,7 @@ This is a whole API that accepts tokens of one issuer.
 <!-- example: api-setup -->
 ```csharp
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using ValhallaTech.Security.IdentityModel.AspNetCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -101,6 +102,10 @@ builder.Services.AddHouseTokenAuthentication(options =>
     options.Issuer = builder.Configuration["Tokens:Issuer"];
     options.Audience = builder.Configuration["Tokens:Audience"];
 });
+
+// Every endpoint needs a good token, unless it says AllowAnonymous().
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
 WebApplication app = builder.Build();
 app.MapGet("/me", (ClaimsPrincipal user) => user.FindFirst("sub")?.Value).RequireAuthorization();

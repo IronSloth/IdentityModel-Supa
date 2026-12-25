@@ -15,11 +15,11 @@ On a system without `ML-DSA`, making such a key or token gives a clear error, an
 - `ML-DSA-65` and `ML-DSA-87` need `AllowMLDsa`.
 - `RS256` and `PS256` count only for tokens of an outside provider that the app names in `OutsideProviders`, with RSA keys of 3072 bits or more. The library never signs with them.
 
-The [readme of the package](../src/ValhallaTech.Security.IdentityModel/README.md#named-choices) shows how to make each choice.
+The [readme of the package](https://github.com/IronSloth/IdentityModel-Supa/blob/master/src/ValhallaTech.Security.IdentityModel/README.md#named-choices) shows how to make each choice.
 
 ## Algorithms of a DPoP proof
 
-A DPoP proof may use `ES384`. It may use `ES512` when the API sets `AllowES512`. It may never use `ML-DSA`, also when the API sets `AllowMLDsa` for its tokens. These tests show it:
+A DPoP proof may use `ES384`. It may use `ES512` when the API sets `AllowES512`. It may never use `ML-DSA`, even when the API sets `AllowMLDsa` for its tokens. These tests show it:
 
 - `AC-39: accepts the good request`
 - `AC-39: accepts ES512 when the API made that choice`
@@ -29,6 +29,13 @@ A DPoP proof may use `ES384`. It may use `ES512` when the API sets `AllowES512`.
 ## Support by algorithm, operation and system
 
 "Sign" is making a signature, and "check" is checking one. An entry with "no" names a test that shows the refusal: the library takes no key for that use. `ECDH-ES+A256KW` wraps the content key and `A256GCM` encrypts the content, so they always work as a pair.
+
+Some of the tests behind a "no" do not use the name of the algorithm. They use a key of the same kind, because its kind and its use already decide the refusal:
+
+- `ES384` and `ES512`, encrypt and decrypt: a P-384 key that is marked for signing, and a key that names the curve P-521.
+- `RS256` and `PS256`, encrypt and decrypt: an RSA key for encryption, and a token whose key is wrapped with `RSA-OAEP-256`.
+- `ECDH-ES+A256KW`, sign and check: a P-384 key that is marked for encryption.
+- `A256GCM`, sign and check: a symmetric key.
 
 | Algorithm | Operation | System | Supported | Tests |
 | --- | --- | --- | --- | --- |
@@ -44,26 +51,26 @@ A DPoP proof may use `ES384`. It may use `ES512` when the API sets `AllowES512`.
 | `ES512` | sign | linux | yes | `AC-1: makes and accepts ES512 (direct use)`<br>`AC-28 the library makes and panva checks: ES512` |
 | `ES512` | check | windows | yes | `AC-1: makes and accepts ES512 (API)`<br>`AC-28 panva makes and the library checks: ES512` |
 | `ES512` | check | linux | yes | `AC-1: makes and accepts ES512 (API)`<br>`AC-28 panva makes and the library checks: ES512` |
-| `ES512` | encrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another crv]` |
-| `ES512` | encrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another crv]` |
+| `ES512` | encrypt | windows | no | `AC-4: refuses [a P-521 recipient key]` |
+| `ES512` | encrypt | linux | no | `AC-4: refuses [a P-521 recipient key]` |
 | `ES512` | decrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another crv]` |
 | `ES512` | decrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another crv]` |
 | `ML-DSA-65` | sign | windows | yes | `AC-1: makes and accepts ML-DSA-65 (direct use)`<br>`AC-28 the library makes and panva checks: ML-DSA-65` |
 | `ML-DSA-65` | sign | linux | yes | `AC-1: makes and accepts ML-DSA-65 (direct use)`<br>`AC-28 the library makes and panva checks: ML-DSA-65` |
 | `ML-DSA-65` | check | windows | yes | `AC-1: makes and accepts ML-DSA-65 (API)`<br>`AC-28 panva makes and the library checks: ML-DSA-65` |
 | `ML-DSA-65` | check | linux | yes | `AC-1: makes and accepts ML-DSA-65 (API)`<br>`AC-28 panva makes and the library checks: ML-DSA-65` |
-| `ML-DSA-65` | encrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-65` | encrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-65` | decrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-65` | decrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
+| `ML-DSA-65` | encrypt | windows | no | `Encryption keys: refuse an ML-DSA-65 key` |
+| `ML-DSA-65` | encrypt | linux | no | `Encryption keys: refuse an ML-DSA-65 key` |
+| `ML-DSA-65` | decrypt | windows | no | `Decryption keys: refuse an ML-DSA-65 key` |
+| `ML-DSA-65` | decrypt | linux | no | `Decryption keys: refuse an ML-DSA-65 key` |
 | `ML-DSA-87` | sign | windows | yes | `AC-1: makes and accepts ML-DSA-87 (direct use)`<br>`AC-28 the library makes and panva checks: ML-DSA-87` |
 | `ML-DSA-87` | sign | linux | yes | `AC-1: makes and accepts ML-DSA-87 (direct use)`<br>`AC-28 the library makes and panva checks: ML-DSA-87` |
 | `ML-DSA-87` | check | windows | yes | `AC-1: makes and accepts ML-DSA-87 (API)`<br>`AC-28 panva makes and the library checks: ML-DSA-87` |
 | `ML-DSA-87` | check | linux | yes | `AC-1: makes and accepts ML-DSA-87 (API)`<br>`AC-28 panva makes and the library checks: ML-DSA-87` |
-| `ML-DSA-87` | encrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-87` | encrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-87` | decrypt | windows | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
-| `ML-DSA-87` | decrypt | linux | no | `Encryption keys: refuse a JSON Web Key with [another kty]` |
+| `ML-DSA-87` | encrypt | windows | no | `Encryption keys: refuse an ML-DSA-87 key` |
+| `ML-DSA-87` | encrypt | linux | no | `Encryption keys: refuse an ML-DSA-87 key` |
+| `ML-DSA-87` | decrypt | windows | no | `Decryption keys: refuse an ML-DSA-87 key` |
+| `ML-DSA-87` | decrypt | linux | no | `Decryption keys: refuse an ML-DSA-87 key` |
 | `RS256` | sign | windows | no | `AC-4: refuses [RS256]` |
 | `RS256` | sign | linux | no | `AC-4: refuses [RS256]` |
 | `RS256` | check | windows | yes | `AC-29: accepts RS256 with 3072 bits when RS256 is named (direct use)`<br>`AC-29: accepts RS256 with 3072 bits when RS256 is named (API)` |

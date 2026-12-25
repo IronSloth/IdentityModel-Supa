@@ -37,6 +37,7 @@ This is a whole API that accepts tokens of one issuer.
 <!-- example: api-setup -->
 ```csharp
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using ValhallaTech.Security.IdentityModel.AspNetCore;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -46,6 +47,10 @@ builder.Services.AddHouseTokenAuthentication(options =>
     options.Audience = builder.Configuration["Tokens:Audience"];
 });
 
+// Every endpoint needs a good token, unless it says AllowAnonymous().
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+
 WebApplication app = builder.Build();
 app.MapGet("/me", (ClaimsPrincipal user) => user.FindFirst("sub")?.Value).RequireAuthorization();
 await app.RunAsync();
@@ -53,10 +58,12 @@ await app.RunAsync();
 
 `Tokens:Issuer` is the issuer exactly as its tokens write it in `iss`. `Tokens:Audience` is the name of this API in `aud`. The app does not start when a setting is missing or not allowed, and the error names the setting.
 
+**Every endpoint needs a good token,** because of the fallback policy in the example. For an endpoint that is open to everyone, add `AllowAnonymous()` or `[AllowAnonymous]`. Without the fallback policy, only endpoints with `RequireAuthorization()` or `[Authorize]` are protected.
+
 - **The [named choices](https://github.com/IronSloth/IdentityModel-Supa/blob/master/src/ValhallaTech.Security.IdentityModel/README.md#named-choices) are options here too:** `AllowES512`, `AllowMLDsa`, `OutsideProviders` and `TokenType`. So are `IssuerKeys` and `DecryptionKeys`.
 - **Claims keep their names from the token.** For claims named `role` or `roles`, use a policy with `RequireClaim("role", "admin")`. `[Authorize(Roles = "admin")]` and `Identity.Name` read other, longer claim names.
 - **With more than one issuer, identify a user by `iss` together with `sub`.** Two issuers can use the same `sub`.
-- **In an app that also calls `AddIdentity`,** the cookie scheme of Identity is the default. Name this scheme on each API endpoint, for example with `[Authorize(AuthenticationSchemes = "Bearer")]`.
+- **In an app that also calls `AddIdentity`,** the cookie scheme of Identity is the default. Name this scheme on each API endpoint, for example with `[Authorize(AuthenticationSchemes = "Bearer")]`. An endpoint that has only the fallback policy asks for that cookie there, and not for a token.
 
 The API answers a refused request with an empty body. The reason goes to the app's log, at level Information.
 
@@ -71,7 +78,7 @@ With DPoP (RFC 9449), a token works only together with the private key of its ca
 
 The issuer must support DPoP too, because it writes the thumbprint of the caller's key into the token, in `cnf.jkt`.
 
-**Algorithms of a proof.** A proof may use `ES384`, and `ES512` when the API sets `AllowES512`. It may never use `ML-DSA`, also when the API sets `AllowMLDsa` for its tokens.
+**Algorithms of a proof.** A proof may use `ES384`, and `ES512` when the API sets `AllowES512`. It may never use `ML-DSA`, even when the API sets `AllowMLDsa` for its tokens.
 
 #### Before you turn it on
 
@@ -87,11 +94,12 @@ Leave the switch `Microsoft.IdentityModel.Tokens.UseClaimsIdentityType` off, whi
 
 #### One copy of the API
 
-Set `RunsAsOneCopy` only when one copy runs at any time, also during an update. Used proofs are then kept in memory, and a restart forgets them.
+Set `RunsAsOneCopy` only when one copy runs at any time, even during an update. Used proofs are then kept in memory, and a restart forgets them.
 
 <!-- example: dpop-one-copy -->
 ```csharp
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HostFiltering;
 using ValhallaTech.Security.IdentityModel.AspNetCore;
 
@@ -105,9 +113,13 @@ builder.Services.AddHouseTokenAuthentication(options =>
     options.Issuer = builder.Configuration["Tokens:Issuer"];
     options.Audience = builder.Configuration["Tokens:Audience"];
 
-    // Only for an API that never runs as two copies, also not while a new version replaces the old one.
+    // Only for an API that never runs as two copies, not even while a new version replaces the old one.
     options.DPoP = new DPoPOptions { RunsAsOneCopy = true };
 });
+
+// Every endpoint needs a good token, unless it says AllowAnonymous().
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
 WebApplication app = builder.Build();
 app.MapGet("/me", (ClaimsPrincipal user) => user.FindFirst("sub")?.Value).RequireAuthorization();
@@ -124,6 +136,7 @@ All copies share one record of the used proofs. Write a class for `IDPoPProofRec
 ```csharp
 using System.Net;
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HostFiltering;
 using Microsoft.AspNetCore.HttpOverrides;
 using StackExchange.Redis;
@@ -143,7 +156,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.KnownProxies.Add(IPAddress.Parse(Setting("Proxy:Address")));
 });
 
-// One connection for the life of the app. In Valkey, set maxmemory-policy to noeviction.
+// One connection for the life of the app. In Valkey, set maxmemory-policy noeviction, appendonly yes and
+// appendfsync always, so that it keeps every used proof, even when it restarts.
 await using ConnectionMultiplexer valkey =
     await ConnectionMultiplexer.ConnectAsync(Setting("ConnectionStrings:Valkey"));
 builder.Services.AddSingleton<IDatabase>(valkey.GetDatabase());
@@ -157,6 +171,10 @@ builder.Services.AddHouseTokenAuthentication(options =>
         SharedProofRecord = services => new ValkeyProofRecord(services.GetRequiredService<IDatabase>()),
     };
 });
+
+// Every endpoint needs a good token, unless it says AllowAnonymous().
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
 WebApplication app = builder.Build();
 
@@ -177,7 +195,9 @@ internal sealed class ValkeyProofRecord(IDatabase valkey) : IDPoPProofRecord
 }
 ```
 
-- **In Valkey, set `maxmemory-policy` to `noeviction`.** The server then never drops a proof before its time.
+- **In Valkey, set `maxmemory-policy noeviction`.** The server then never drops a used proof to free memory.
+- **Set `appendonly yes` and `appendfsync always` too.** A restart of the server then keeps the used proofs. Each write waits for the disk, so writes are slower, and a fast disk helps.
+- **A failover to a replica can lose the newest entries,** because Valkey copies them to its replicas a moment later.
 - **With another store, look and add in one atomic step.** Keep each entry for the whole `keepFor`, which is 180 seconds.
 - **Stay asynchronous all the way, and pass the cancellation on.** Throw when the store cannot be reached.
 - **When the record fails or takes more than 2 seconds, the API answers 503** and the endpoint does not run.
@@ -186,7 +206,8 @@ internal sealed class ValkeyProofRecord(IDatabase valkey) : IDPoPProofRecord
 
 - **Call `UseForwardedHeaders()`, then `UseAuthentication()`, then `UseAuthorization()`,** as the example does. Authentication needs the scheme that the first call sets.
 - **Name your proxies** in `KnownProxies` or `KnownIPNetworks`, so that only their headers count.
-- **If the proxy sends the host in `X-Forwarded-Host`,** add `ForwardedHeaders.XForwardedHost`, and set `AllowedHosts` of `ForwardedHeadersOptions` to the API's own names.
+- **Let the proxy pass the caller's `Host` header on.** Then `AllowedHosts` needs only the API's own names.
+- **If the proxy sends the caller's host in `X-Forwarded-Host` instead,** add `ForwardedHeaders.XForwardedHost`, and set `AllowedHosts` of `ForwardedHeadersOptions` to the API's own names. ASP.NET Core checks the `AllowedHosts` of the app before it reads that header. So that list also needs the name that the proxy itself sends in `Host`.
 - **If the proxy takes a prefix off the path,** let it send the prefix in `X-Forwarded-Prefix`, and add `ForwardedHeaders.XForwardedPrefix`.
 - **The proxy must pass the rest of the path on unchanged.** A proof names the path as the caller sent it, with its percent-encoding. So turn off any rewriting, decoding or cleaning of paths.
 - **Dot segments,** such as the `..` in `/a/../b`: when the app has a path base, the API refuses a path that holds them.
