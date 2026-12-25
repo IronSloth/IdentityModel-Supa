@@ -61,6 +61,20 @@ jobs:
           test/*/bin/Release/net11.0/ValhallaTech.Security.IdentityModel.AspNetCore.dll
           | Export-Csv tested-assemblies.csv
 
+      # Uploaded before any test runs. The pack job packs these files only after both test jobs pass, so nothing
+      # untested is packed.
+      - name: Hand over the build output
+        if: ${{ github.job == 'test-linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-output
+          path: |
+            src/*/bin/Release
+            tested-assemblies.csv
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
       - name: Test
         id: test
         timeout-minutes: 25
@@ -80,19 +94,6 @@ jobs:
           name: ${{ steps.names.outputs.results }}
           path: TestResults/${{ github.job }}
           if-no-files-found: error
-          retention-days: 90
-
-      # Only after every test passed. The pack job packs these files.
-      - name: Hand over the tested build output
-        if: ${{ success() && github.job == 'test-linux' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tested-build-output
-          path: |
-            src/*/bin/Release
-            tested-assemblies.csv
-          if-no-files-found: error
-          overwrite: true
           retention-days: 90
 
   test-linux:
@@ -154,10 +155,10 @@ jobs:
       - name: Restore
         run: dotnet restore
 
-      - name: Download the tested build output
+      - name: Download the build output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: tested-build-output
+          name: build-output
           path: .
 
       - name: Pack
