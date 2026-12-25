@@ -20,6 +20,9 @@ public sealed class TokenCreator
     /// <summary>The text is encoded again and never shown in a web page, so only what JSON itself needs is escaped.</summary>
     private static readonly JsonWriterOptions s_writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    /// <summary>No object in a claim's value, at any depth, may have a name twice.</summary>
+    private static readonly JsonSerializerOptions s_claimOptions = new() { AllowDuplicateProperties = false };
+
     private readonly string _issuer;
     private readonly SigningKey _key;
     private readonly TimeProvider _clock;
@@ -112,11 +115,11 @@ public sealed class TokenCreator
         JsonElement json;
         try
         {
-            json = JsonSerializer.SerializeToElement(value);
+            json = JsonSerializer.SerializeToElement(value, s_claimOptions);
         }
         catch (Exception e) when (e is NotSupportedException or JsonException or ArgumentException)
         {
-            throw NewClaimError(name, "cannot be written as JSON", e);
+            throw NewClaimError(name, "cannot be written as JSON, or has a name twice in one object", e);
         }
 
         if (name is "nbf")
