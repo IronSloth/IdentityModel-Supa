@@ -8,7 +8,7 @@
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="coverlet.MTP" />
-    <!-- Only for AC-46: another sender of DPoP proofs. No package of the library may use it. -->
+    <!-- Only for AC-46 and AC-60: another sender of DPoP proofs. No package of the library may use it. -->
     <PackageReference Include="Duende.AccessTokenManagement" />
     <!-- Only for AC-16, which tries to change JwtBearerOptions. No package of the library may use it. -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
@@ -17,6 +17,8 @@
     <!-- JwtBearer asks for an older version. All Microsoft.IdentityModel packages must have the same one. -->
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
     <PackageReference Include="Moq" />
+    <!-- Only for AC-60: a readme example keeps used DPoP proofs in Valkey. No package of the library may use it. -->
+    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
 
@@ -42,6 +44,8 @@
     <AssemblyMetadata Include="InteropDirectory" Value="$([System.IO.Path]::GetFullPath('$(InteropDirectory)'))" />
     <!-- Tells the tests where the version and the hashes of OpenBao are. -->
     <AssemblyMetadata Include="OpenBaoDirectory" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../openbao/'))" />
+    <!-- Tells the tests where the readmes and the source of their examples are. -->
+    <AssemblyMetadata Include="RepositoryDirectory" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../'))" />
   </ItemGroup>
 
   <!-- Installs the packages of the Node helper. npm writes the output file last, so a failed install runs again. -->
