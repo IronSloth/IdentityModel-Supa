@@ -36,14 +36,15 @@ public class ExtendedPasswordValidatorTests
         await act.Should().ThrowExactlyAsync<ArgumentNullException>();
     }
 
-    /// <summary>A missing password is an argument error.</summary>
+    /// <summary>A missing password counts as an empty one, which passes.</summary>
     [Fact]
     public async Task ValidateAsync_WhenPasswordIsNull_ExpectArgumentNullException()
     {
         Mock<ExtendedPasswordValidator<IdentityUser>> sut = CreateMockedSut();
-        Func<Task> act = () => sut.Object.ValidateAsync(CreateMockUserManager().Object, new IdentityUser(), null);
+        Func<Task<IdentityResult>> act = () => sut.Object.ValidateAsync(CreateMockUserManager().Object, new IdentityUser(), null);
 
-        await act.Should().ThrowExactlyAsync<ArgumentNullException>();
+        IdentityResult result = (await act.Should().NotThrowAsync()).Which;
+        result.Succeeded.Should().BeTrue();
     }
 
     /// <summary>The plain Identity options add no extra checks.</summary>
@@ -76,7 +77,7 @@ public class ExtendedPasswordValidatorTests
     [InlineData(3, "1234")]
     public async Task ValidateAsync_WhenExtendedPasswordOptionsAndPasswordIsTooLong_ExpectError(int maxLength, string password)
     {
-        var options = new ExtendedPasswordOptions { MaxLength = maxLength };
+        var options = new ExtendedPasswordOptions { RequiredLength = 1, MaxLength = maxLength };
 
         Mock<ExtendedPasswordValidator<IdentityUser>> sut = CreateMockedSut();
         IdentityResult result = await sut.Object.ValidateAsync(CreateMockUserManager(options).Object, new IdentityUser(), password);
@@ -85,37 +86,37 @@ public class ExtendedPasswordValidatorTests
         result.Errors.Should().Contain(x => x.Code == "PasswordTooLong" && x.Description.Contains(options.MaxLength.Value.ToString(CultureInfo.CurrentCulture)));
     }
 
-    /// <summary>A password within the maximum length passes, and a maximum below 1 is not applied.</summary>
+    /// <summary>A password within the maximum length passes. A maximum below 1 is an error that names the setting.</summary>
     [Theory]
-    [InlineData(-1, "123")]
-    [InlineData(0, "123")]
-    [InlineData(4, "123")]
-    [InlineData(3, "123")]
-    public async Task ValidateAsync_WhenExtendedPasswordOptionsAndPasswordIsNotTooLong_ExpectSuccess(int maxLength, string password)
+    [InlineData(-1, "123", false)]
+    [InlineData(0, "123", false)]
+    [InlineData(4, "123", true)]
+    [InlineData(3, "123", true)]
+    public async Task ValidateAsync_WhenExtendedPasswordOptionsAndPasswordIsNotTooLong_ExpectSuccess(int maxLength, string password, bool isValidSetting)
     {
-        var options = new ExtendedPasswordOptions { MaxLength = maxLength };
+        var options = new ExtendedPasswordOptions { RequiredLength = 1, MaxLength = maxLength };
 
         Mock<ExtendedPasswordValidator<IdentityUser>> sut = CreateMockedSut();
-        IdentityResult result = await sut.Object.ValidateAsync(CreateMockUserManager(options).Object, new IdentityUser(), password);
+        Func<Task<IdentityResult>> act = () => sut.Object.ValidateAsync(CreateMockUserManager(options).Object, new IdentityUser(), password);
 
-        result.Succeeded.Should().BeTrue();
+        await AssertSuccessOrInvalidSettingAsync(act, isValidSetting, nameof(ExtendedPasswordOptions.MaxLength));
     }
 
-    /// <summary>A password without too many repeated characters passes.</summary>
+    /// <summary>A password without too many repeated characters passes. A limit below 1 is an error that names the setting.</summary>
     [Theory]
-    [InlineData(-1, "123")]
-    [InlineData(0, "123")]
-    [InlineData(3, "123")]
-    public async Task ValidateAsync_WhenExtendedPasswordOptionsAndMaxConsecutiveCharactersValid_ExpectSuccess(int maxConsecutive, string password)
+    [InlineData(-1, "123", false)]
+    [InlineData(0, "123", false)]
+    [InlineData(3, "123", true)]
+    public async Task ValidateAsync_WhenExtendedPasswordOptionsAndMaxConsecutiveCharactersValid_ExpectSuccess(int maxConsecutive, string password, bool isValidSetting)
     {
         var options = new ExtendedPasswordOptions { MaxConsecutiveChars = maxConsecutive };
 
         Mock<ExtendedPasswordValidator<IdentityUser>> sut = CreateMockedSut();
         sut.Setup(x => x.HasConsecutiveCharacters(password, maxConsecutive)).Returns(false);
 
-        IdentityResult result = await sut.Object.ValidateAsync(CreateMockUserManager(options).Object, new IdentityUser(), password);
+        Func<Task<IdentityResult>> act = () => sut.Object.ValidateAsync(CreateMockUserManager(options).Object, new IdentityUser(), password);
 
-        result.Succeeded.Should().BeTrue();
+        await AssertSuccessOrInvalidSettingAsync(act, isValidSetting, nameof(ExtendedPasswordOptions.MaxConsecutiveChars));
     }
 
     /// <summary>Too many repeated characters give an error that names the limit.</summary>
@@ -134,7 +135,7 @@ public class ExtendedPasswordValidatorTests
         result.Errors.Should().Contain(x => x.Code == "TooManyConsecutiveCharacters" && x.Description.Contains(options.MaxConsecutiveChars.Value.ToString(CultureInfo.CurrentCulture)));
     }
 
-    /// <summary>A missing or blank password is an argument error.</summary>
+    /// <summary>A missing password is an argument error. An empty one and a single space have no repeats.</summary>
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -142,9 +143,16 @@ public class ExtendedPasswordValidatorTests
     public void HasConsecutiveCharacters_WhenPasswordIsNullOrWhitespace_ExpectArgumentNullException(string? password)
     {
         ExtendedPasswordValidator<IdentityUser> sut = CreateSut();
-        Action act = () => sut.HasConsecutiveCharacters(password!, 42);
+        Func<bool> act = () => sut.HasConsecutiveCharacters(password!, 42);
 
-        act.Should().ThrowExactly<ArgumentNullException>();
+        if (password is null)
+        {
+            act.Should().ThrowExactly<ArgumentNullException>();
+        }
+        else
+        {
+            act.Should().NotThrow().Which.Should().BeFalse();
+        }
     }
 
     /// <summary>A password within the limit is not reported.</summary>
@@ -200,6 +208,19 @@ public class ExtendedPasswordValidatorTests
         bool hasConsecutiveCharacters = sut.HasConsecutiveCharacters(password, max);
 
         hasConsecutiveCharacters.Should().BeTrue();
+    }
+
+    private static async Task AssertSuccessOrInvalidSettingAsync(Func<Task<IdentityResult>> act, bool isValidSetting, string setting)
+    {
+        if (isValidSetting)
+        {
+            IdentityResult result = (await act.Should().NotThrowAsync()).Which;
+            result.Succeeded.Should().BeTrue();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<Exception>().WithMessage($"*{setting}*");
+        }
     }
 
     private static Mock<UserManager<IdentityUser>> CreateMockUserManager(PasswordOptions? options = null)
