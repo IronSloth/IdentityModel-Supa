@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
+    <Project Path="src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
+  </Folder>
+</Solution>

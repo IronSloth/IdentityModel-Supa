@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <!-- Every Microsoft.IdentityModel package has the same version, and they move together. -->
+  <ItemGroup Label="Microsoft.IdentityModel">
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
+  </ItemGroup>
+</Project>
