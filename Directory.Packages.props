@@ -22,6 +22,7 @@
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageVersion Include="Moq" Version="4.21.0" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
 </Project>
