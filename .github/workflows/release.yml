@@ -1,0 +1,53 @@
+name: Release
+
+# Started by hand only, for one commit. These jobs are stubs: they check no gate and publish nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full hash of the release commit
+        required: true
+        type: string
+
+# No job has any right, and none can write packages.
+permissions: {}
+
+# One release at a time, and a running one is never stopped halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  gates:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Check the form of the commit hash
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ($env:SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Give the full commit hash, in lower case.' }
+          Write-Output 'Stub, so no gate is checked yet.'
+
+  publish:
+    needs: gates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Publish
+        run: Write-Output 'Stub, so nothing is published.'
+
+  published-checks:
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Check what was published
+        run: Write-Output 'Stub, so there is nothing to check yet.'
