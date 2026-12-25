@@ -48,6 +48,12 @@ public sealed class TokenCheckResult
     /// </summary>
     internal string? Issuer { get; set; }
 
+    /// <summary>
+    /// The number of the read that <see cref="IssuerUnavailable"/> is about. Checks that run at the same time can end in any
+    /// order, and the result with the lower number is the older news about the issuer.
+    /// </summary>
+    internal long IssuerReadNumber { get; init; }
+
     /// <summary>Makes the result for a refused token.</summary>
     /// <param name="error">Why, without any claim's value.</param>
     internal static TokenCheckResult Refused(string error) => new() { Error = error };
