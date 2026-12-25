@@ -13,6 +13,7 @@ This repository holds two NuGet packages. They always have the same version, and
 
 - [Security](#security)
 - [Background](#background)
+  - [Credits](#credits)
 - [Install](#install)
   - [Dependencies](#dependencies)
   - [Set up the feed](#set-up-the-feed)
@@ -34,6 +35,16 @@ The library accepts a short, fixed list of algorithms, the house algorithms. The
 - **Tokens of an outside provider:** `RS256` or `PS256`, for checking only, with RSA keys of 3072 bits or more.
 
 [Algorithm support](docs/algorithm-support.md) lists each algorithm on Windows and on Linux, with the tests behind it. The [changelog](CHANGELOG.md) lists every breaking change.
+
+### Credits
+
+This repository is a fork of [IdentityModel](https://github.com/scottbrady91/IdentityModel) by Scott Brady. Thank you, Scott, and thanks to everyone who contributed to it. We kept his password rules and the `<newpassword>` form tag, and we built on them. Here is what we added:
+
+- Signed and encrypted tokens with a short, fixed list of algorithms, and signing with a key kept in OpenBao.
+- One-step protection for an API, DPoP, and .NET 11.
+- A check of the password settings when the app starts, and messages that you can replace or translate.
+
+Some original features are gone, so check the [changelog](CHANGELOG.md). Questions about this library belong in [our issues](https://github.com/IronSloth/IdentityModel-Supa/issues).
 
 ## Install
 
