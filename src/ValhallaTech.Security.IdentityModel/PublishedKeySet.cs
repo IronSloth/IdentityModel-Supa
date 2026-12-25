@@ -34,12 +34,21 @@ internal sealed class PublishedKeySet(
 
     /// <summary>Reads the metadata document and then the key set.</summary>
     /// <returns>The keys that count, by key ID, or null when the read failed.</returns>
+    /// <exception cref="OperationCanceledException">The read took longer than <see cref="s_timeLimit"/>.</exception>
     internal async Task<IReadOnlyDictionary<string, IssuerKey>?> ReadAsync()
     {
         using var timeout = new CancellationTokenSource(s_timeLimit, clock);
+
+        // A handler of the app may go on after the cancellation. The read ends all the same.
+        return await ReadDocumentsAsync(timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads both documents. It never throws, because nobody waits for it any more when the time is up.</summary>
+    private async Task<IReadOnlyDictionary<string, IssuerKey>?> ReadDocumentsAsync(CancellationToken ct)
+    {
         try
         {
-            string metadata = await GetAsync(metadataAddress, timeout.Token).ConfigureAwait(false);
+            string metadata = await GetAsync(metadataAddress, ct).ConfigureAwait(false);
             if (!StrictJson.TryReadObject(Encoding.UTF8.GetBytes(metadata), out JsonElement json)
                 || json.GetProperty("issuer").GetString() != issuer
                 || !IsHttpsAddress(json.GetProperty("jwks_uri").GetString(), out Uri keySetAddress))
@@ -47,7 +56,7 @@ internal sealed class PublishedKeySet(
                 return null;
             }
 
-            string keySet = await GetAsync(keySetAddress, timeout.Token).ConfigureAwait(false);
+            string keySet = await GetAsync(keySetAddress, ct).ConfigureAwait(false);
             return JwkReader.TryReadPublished(keySet, algorithms, out IReadOnlyDictionary<string, IssuerKey> keys)
                 ? keys
                 : null;
