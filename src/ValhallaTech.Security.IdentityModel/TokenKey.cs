@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -87,6 +88,21 @@ public abstract class TokenKey : IDisposable
     {
         ReleaseKey();
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Refuses a key ID that is empty or not valid Unicode text. Null stands for no ID, and is allowed.</summary>
+    /// <exception cref="ArgumentException">The key ID is refused.</exception>
+    internal static void ThrowIfNotKeyId(string? keyId)
+    {
+        if (keyId is "")
+        {
+            throw new ArgumentException("The key ID must not be empty.", nameof(keyId));
+        }
+
+        if (!Utf16.IsValid(keyId))
+        {
+            throw new ArgumentException("The key ID must be valid Unicode text.", nameof(keyId));
+        }
     }
 
     /// <summary>Writes every entry that a published key set holds for this key, each with its key ID.</summary>

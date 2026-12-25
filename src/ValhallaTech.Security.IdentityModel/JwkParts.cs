@@ -52,6 +52,52 @@ internal static class JwkParts
     });
 
     /// <summary>
+    /// Says why a key is not one for encrypted tokens, apart from its coordinates and its private part. Null means that it
+    /// is one.
+    /// </summary>
+    internal static string? FindEncryptionProblem(JsonWebKey jwk)
+    {
+        if (jwk.Kty != JsonWebAlgorithmsKeyTypes.EllipticCurve
+            || jwk.Crv != P384Point.CurveName
+            || jwk.Alg != HouseEncryption.Algorithm)
+        {
+            return $"only a key on {P384Point.CurveName} for {HouseEncryption.Algorithm} counts";
+        }
+
+        return jwk.Use is null or JsonWebKeyUseNames.Enc
+            && (jwk.KeyOps.Count == 0 || jwk.KeyOps.Contains("deriveKey") || jwk.KeyOps.Contains("deriveBits"))
+                ? null
+                : $"its use '{jwk.Use}' or its key_ops do not allow key agreement";
+    }
+
+    /// <summary>Reads the public part of a P-384 key for encrypted tokens.</summary>
+    internal static ECPoint ReadP384Point(JsonWebKey jwk) => Import(() =>
+    {
+        var point = new ECPoint { X = Decode(jwk.X), Y = Decode(jwk.Y) };
+
+        return P384Point.IsOnCurve(point.X, point.Y)
+            ? point
+            : throw new CryptographicException("The coordinates are not a point on the curve.");
+    });
+
+    /// <summary>Reads a P-384 key for encrypted tokens with its private part.</summary>
+    internal static ECDiffieHellman ImportECDiffieHellman(JsonWebKey jwk) => Import(() =>
+    {
+        ECPoint point = ReadP384Point(jwk);
+        byte[] privatePart = Decode(jwk.D);
+        try
+        {
+            // .NET refuses a private part that is missing or not as long as a coordinate.
+            return ECDiffieHellman.Create(
+                new ECParameters { Curve = ECCurve.NamedCurves.nistP384, Q = point, D = privatePart });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privatePart);
+        }
+    });
+
+    /// <summary>
     /// Reads the public part of an RSA key of 3072 bits or more. FIPS 186-5 requires that its exponent is odd, above 2^16
     /// and below 2^256.
     /// </summary>

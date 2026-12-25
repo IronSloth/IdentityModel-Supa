@@ -30,7 +30,7 @@ internal sealed class UnavailableIssuers
             return false;
         }
 
-        string issuer = ReadIssuer(token);
+        string issuer = ReadIssuer(token, result);
         lock (_lock)
         {
             Change last = _changes.GetValueOrDefault(issuer);
@@ -47,8 +47,11 @@ internal sealed class UnavailableIssuers
         }
     }
 
-    /// <summary>Reads the issuer of a token whose form the validator has already checked.</summary>
-    private static string ReadIssuer(string token) => new JsonWebToken(token).Issuer;
+    /// <summary>
+    /// Gives the issuer that the validator found, because an encrypted token does not show its issuer. A result without one
+    /// is about a signed token, whose form the validator has already checked.
+    /// </summary>
+    private static string ReadIssuer(string token, TokenCheckResult result) => result.Issuer ?? new JsonWebToken(token).Issuer;
 
     /// <summary>Whether an issuer became unavailable or came back, and the read that showed it.</summary>
     private readonly record struct Change(bool IsOutage, long ReadNumber);

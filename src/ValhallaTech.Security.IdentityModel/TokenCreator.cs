@@ -103,6 +103,34 @@ public sealed class TokenCreator
         }
     }
 
+    /// <summary>Makes a signed token and encrypts it for one API.</summary>
+    /// <param name="token">What the token says. Must not be null. The rules of <see cref="CreateSignedAsync"/> apply.</param>
+    /// <param name="recipient">The public key of the API that the token is for. Must not be null.</param>
+    /// <param name="ct">Cancels the work. No token is made then.</param>
+    /// <returns>The encrypted token in its compact form, with the signed token inside. Never null.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="recipient"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// The key is in OpenBao and needs ML-DSA, and the platform does not support it. The message names the algorithm.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
+    public async Task<string> CreateEncryptedAsync(
+        TokenDescription token,
+        EncryptionKey recipient,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(recipient);
+
+        return recipient.Encrypt(await CreateSignedAsync(token, ct).ConfigureAwait(false));
+    }
+
     private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)
     {
         var json = new ArrayBufferWriter<byte>();
