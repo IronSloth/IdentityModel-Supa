@@ -1,0 +1,7 @@
+{
+  "version": "2.7.4",
+  "sha256": {
+    "windows_amd64.zip": "4d3b5085cc53e2323ff665d2146ed2920957abaec5150a7e641ca5153e768b96",
+    "linux_amd64.tar.gz": "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4"
+  }
+}
