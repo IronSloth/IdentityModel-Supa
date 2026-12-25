@@ -7,4 +7,9 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- For the internal members of a result, which the API's log needs. Both packages are released together. -->
+    <InternalsVisibleTo Include="ValhallaTech.Security.IdentityModel.AspNetCore" />
+  </ItemGroup>
 </Project>

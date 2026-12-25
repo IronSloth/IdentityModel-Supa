@@ -28,7 +28,13 @@ internal sealed partial class TokenAuthenticationHandler(
     /// <summary>The name of the scheme, in the app's services and in the <c>Authorization</c> header.</summary>
     internal const string BearerScheme = "Bearer";
 
+    /// <summary>The name of the scheme in the <c>Authorization</c> header when DPoP is on.</summary>
+    internal const string DPoPScheme = "DPoP";
+
     private static readonly long s_lastPossibleSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+    /// <summary>How the check of this request's DPoP proof ended, or null when there was none.</summary>
+    private DPoPProofOutcome? _proofOutcome;
 
     /// <inheritdoc/>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -40,7 +46,8 @@ internal sealed partial class TokenAuthenticationHandler(
         }
 
         string[] schemeAndToken = headers.ToString().Split(' ', 2);
-        if (!schemeAndToken[0].Equals(BearerScheme, StringComparison.OrdinalIgnoreCase))
+        string scheme = Options.ProofStep is null ? BearerScheme : DPoPScheme;
+        if (!schemeAndToken[0].Equals(scheme, StringComparison.OrdinalIgnoreCase))
         {
             return AuthenticateResult.NoResult();
         }
@@ -53,17 +60,47 @@ internal sealed partial class TokenAuthenticationHandler(
             LogUnreadableIssuerKeys(Logger);
         }
 
-        return result is { IsValid: true, Identity: { } identity }
-            ? AuthenticateResult.Success(MakeTicket(identity))
-            : AuthenticateResult.Fail(result.Error!); // Never null for a refused token.
+        if (result is not { IsValid: true, Identity: { } identity })
+        {
+            return AuthenticateResult.Fail(result.Error!); // Never null for a refused token.
+        }
+
+        return Options.ProofStep is { } step && await FindProofErrorAsync(step, token, identity).ConfigureAwait(false) is { } error
+            ? AuthenticateResult.Fail(error)
+            : AuthenticateResult.Success(MakeTicket(identity));
     }
 
     /// <inheritdoc/>
     protected override async Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         AuthenticateResult result = await HandleAuthenticateOnceSafeAsync().ConfigureAwait(false);
+        if (_proofOutcome is DPoPProofOutcome.RecordUnavailable)
+        {
+            // Nothing is wrong with the token or the proof, so there is no challenge.
+            Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        bool isRefused = result.Failure is not null;
         Response.StatusCode = StatusCodes.Status401Unauthorized;
-        Response.Headers.Append(HeaderNames.WWWAuthenticate, ChallengeWriter.WriteBearer(result.Failure is not null));
+        Response.Headers.Append(
+            HeaderNames.WWWAuthenticate,
+            Options.ProofStep is { } step
+                ? ChallengeWriter.WriteDPoP(isRefused, _proofOutcome, step.Algorithms)
+                : ChallengeWriter.WriteBearer(isRefused));
+    }
+
+    /// <summary>Checks the DPoP proof of a request whose token was accepted. Null means that it is good.</summary>
+    private async Task<string?> FindProofErrorAsync(DPoPProofStep step, string token, ClaimsIdentity identity)
+    {
+        DPoPProofResult result = await step.CheckAsync(Request, token, identity, Context.RequestAborted).ConfigureAwait(false);
+        _proofOutcome = result.Outcome;
+        if (result.Outcome is DPoPProofOutcome.RecordUnavailable)
+        {
+            LogUnavailableProofRecord(Logger, result.Error!); // Never null for a proof that was not accepted.
+        }
+
+        return result.Outcome is DPoPProofOutcome.Accepted ? null : result.Error!;
     }
 
     /// <summary>
@@ -86,4 +123,11 @@ internal sealed partial class TokenAuthenticationHandler(
         Level = LogLevel.Warning,
         Message = "The keys of a trusted issuer could not be read. Its tokens are refused while no earlier keys count.")]
     private static partial void LogUnreadableIssuerKeys(ILogger logger);
+
+    [LoggerMessage(
+        EventId = 2,
+        EventName = "ProofRecordUnavailable",
+        Level = LogLevel.Error,
+        Message = "A request was not signed in, because its DPoP proof could not be recorded. {Reason}")]
+    private static partial void LogUnavailableProofRecord(ILogger logger, string reason);
 }

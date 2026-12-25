@@ -15,6 +15,7 @@ public interface IDPoPProofRecord
     /// </summary>
     /// <remarks>
     /// Throw when the record cannot be reached. The API then answers 503, as it does when there is no answer within 2 seconds.
+    /// The API's log then has only the type of the exception, so write anything else that you need to a log of your own.
     /// </remarks>
     /// <param name="proofId">
     /// Stands for one proof. It is a SHA-256 value as 43 base64url characters. Compare it exactly, letter case included.

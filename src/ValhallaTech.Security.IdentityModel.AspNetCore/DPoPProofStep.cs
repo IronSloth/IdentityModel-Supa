@@ -1,9 +1,16 @@
 using System;
+using System.Buffers.Text;
+using System.Collections.Generic;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.IdentityModel.Dpop;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
 namespace ValhallaTech.Security.IdentityModel.AspNetCore;
@@ -20,14 +27,22 @@ internal sealed class DPoPProofStep
     /// <summary>How long a request waits for the record of used proofs.</summary>
     internal static readonly TimeSpan s_recordTimeLimit = TimeSpan.FromSeconds(2);
 
-    /// <summary>The answer for every request. Checking is not built yet.</summary>
-    private readonly DPoPProofResult _noDecision = new(DPoPProofOutcome.None, string.Empty);
+    private static readonly DpopProofValidator s_validator = new();
+
+    private readonly IDPoPProofRecord _record;
+    private readonly TimeProvider _clock;
+
+    /// <summary>The process-wide factory as it was when the app started. The DPoP package verifies proofs with it.</summary>
+    private readonly CryptoProviderFactory _cryptoFactory = CryptoProviderFactory.Default;
 
     /// <summary>
     /// Checks the DPoP settings and gets the record of used proofs, when the app starts. It also checks that
     /// <see cref="CryptoProviderFactory.Default"/> was not replaced and has no
     /// <see cref="CryptoProviderFactory.CustomCryptoProvider"/>.
     /// </summary>
+    /// <remarks>
+    /// A new <see cref="CryptoProviderFactory"/> of the same type cannot be told from the original one, and works like it.
+    /// </remarks>
     /// <param name="options">The app's DPoP settings.</param>
     /// <param name="allowES512">Whether the app chose ES512.</param>
     /// <param name="services">The app's services, for <see cref="DPoPOptions.SharedProofRecord"/>.</param>
@@ -40,7 +55,32 @@ internal sealed class DPoPProofStep
     /// </exception>
     internal DPoPProofStep(DPoPOptions options, bool allowES512, IServiceProvider services, TimeProvider clock)
     {
+        if (_cryptoFactory.GetType() != typeof(CryptoProviderFactory) || IsCryptoFactoryChanged())
+        {
+            throw new InvalidOperationException(
+                $"DPoP needs the original {nameof(CryptoProviderFactory)}.{nameof(CryptoProviderFactory.Default)}, "
+                + $"without a {nameof(CryptoProviderFactory.CustomCryptoProvider)}.");
+        }
+
+        _clock = clock;
+        _record = ChooseRecord(options, services, clock);
+        string[] algorithms = allowES512
+            ? [SigningAlgorithms.ES384, SigningAlgorithms.ES512]
+            : [SigningAlgorithms.ES384];
+        Algorithms = string.Join(' ', algorithms);
+        PackageSettings = new DpopValidationOptions
+        {
+            AllowedSigningAlgorithms = new HashSet<string>(algorithms, StringComparer.Ordinal),
+            MaxLifetimeInSeconds = 1,
+            ClockSkewInSeconds = 60,
+            MaxProofTokenSizeInBytes = 8192,
+            TimeProvider = clock,
+            ReplayProtectionHandledExternally = true,
+        };
     }
+
+    /// <summary>The algorithms that a proof may use, with a space between them, as the API's answer lists them.</summary>
+    internal string Algorithms { get; }
 
     /// <summary>The settings that the DPoP package gets for every proof.</summary>
     /// <remarks>
@@ -56,7 +96,7 @@ internal sealed class DPoPProofStep
     /// </item>
     /// </list>
     /// </remarks>
-    internal DpopValidationOptions PackageSettings { get; } = new();
+    internal DpopValidationOptions PackageSettings { get; }
 
     /// <summary>
     /// Checks in this order: the token's <c>cnf.jkt</c>, that there is exactly one <c>DPoP</c> header, the form of the
@@ -70,9 +110,146 @@ internal sealed class DPoPProofStep
     /// <param name="ct">Cancels the check.</param>
     /// <returns>The result.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
-    internal Task<DPoPProofResult> CheckAsync(
+    internal async Task<DPoPProofResult> CheckAsync(
         HttpRequest request,
         string token,
         ClaimsIdentity identity,
-        CancellationToken ct) => Task.FromResult(_noDecision);
+        CancellationToken ct)
+    {
+        if (ReadKeyThumbprint(identity) is not { } thumbprint)
+        {
+            return RefuseToken("The token does not name its caller's key in cnf.jkt.");
+        }
+
+        if (request.Headers["DPoP"] is not [{ } proof])
+        {
+            return RefuseProof("The request does not have exactly one DPoP header.");
+        }
+
+        if (!TokenFormCheck.TryRead(proof, out TokenForm? form, out string? formError))
+        {
+            return RefuseProof($"The form of the DPoP proof is wrong. {formError}");
+        }
+
+        if (IsCryptoFactoryChanged())
+        {
+            return RefuseProof($"The app changed {nameof(CryptoProviderFactory)} after it started, so no DPoP proof counts.");
+        }
+
+        // The address that the caller used, without the query.
+        string addressText = UriHelper.BuildAbsolute(request.Scheme, request.Host, request.PathBase, request.Path);
+        if (!Uri.TryCreate(addressText, UriKind.Absolute, out Uri? address))
+        {
+            return RefuseProof("The request has no address that a DPoP proof can name.");
+        }
+
+        DpopValidationResult result = await s_validator
+            .ValidateAsync(proof, request.Method, address, token, thumbprint, PackageSettings, ct)
+            .ConfigureAwait(false);
+        if (result.Error is { } error)
+        {
+            // The package's message can hold text from the proof. The name of the failure cannot.
+            return error.FailureType == DpopValidationFailureType.CnfJktMismatch
+                || error.FailureType == DpopValidationFailureType.CnfJktMissing
+                    ? RefuseToken("The token names another key than the DPoP proof.")
+                    : RefuseProof($"The DPoP proof is wrong: {error.FailureType.Name}.");
+        }
+
+        // The form check has read the same claims, and the package accepts a proof only with an iat and a jti.
+        StrictJson.TryReadObject(Base64Url.DecodeFromChars(form.Parts[1]), out JsonElement claims);
+
+        // The package rounds a time with a fraction, so its limits do not hold for one.
+        if (!claims.GetProperty("iat").TryGetInt64(out long issuedAt))
+        {
+            return RefuseProof("The DPoP proof's iat is not a whole number.");
+        }
+
+        if (!ProofAge.IsRecent(DateTimeOffset.FromUnixTimeSeconds(issuedAt), _clock.GetUtcNow()))
+        {
+            return RefuseProof("The DPoP proof is too old.");
+        }
+
+        return await RecordAsync(MakeProofId(thumbprint, claims.GetProperty("jti").GetString()!), ct).ConfigureAwait(false);
+    }
+
+    private static DPoPProofResult RefuseToken(string error) => new(DPoPProofOutcome.TokenRefused, error);
+
+    private static DPoPProofResult RefuseProof(string error) => new(DPoPProofOutcome.ProofRefused, error);
+
+    private static DPoPProofResult RecordIsUnavailable(string error) => new(DPoPProofOutcome.RecordUnavailable, error);
+
+    private static IDPoPProofRecord ChooseRecord(DPoPOptions options, IServiceProvider services, TimeProvider clock) =>
+        (options.SharedProofRecord, options.RunsAsOneCopy) switch
+        {
+            (null, true) => new SingleCopyProofRecord(clock),
+            ({ } getRecord, false) => getRecord(services)
+                ?? throw new ArgumentException($"{nameof(options.SharedProofRecord)} returned null.", nameof(options)),
+            _ => throw new ArgumentException(
+                $"Set exactly one of {nameof(options.SharedProofRecord)} and {nameof(options.RunsAsOneCopy)}.",
+                nameof(options)),
+        };
+
+    /// <summary>
+    /// Reads the thumbprint from the checked token itself, because the identity's claims do not show whether <c>cnf</c> was
+    /// an object or a list of one.
+    /// </summary>
+    private static string? ReadKeyThumbprint(ClaimsIdentity identity)
+    {
+        if (identity is not CaseSensitiveClaimsIdentity { SecurityToken: JsonWebToken token }
+            || !token.TryGetPayloadValue("cnf", out object? value)
+            || value is not JsonElement { ValueKind: JsonValueKind.Object } confirmation
+            || !confirmation.TryGetProperty("jkt", out JsonElement thumbprint))
+        {
+            return null;
+        }
+
+        try
+        {
+            return thumbprint.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // It is no text, or a text with half of a surrogate pair.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Makes the ID of a proof. The thumbprint always has 43 characters and no dot, so two different pairs never give the
+    /// same text.
+    /// </summary>
+    private static string MakeProofId(string thumbprint, string id) =>
+        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes($"{thumbprint}.{id}")));
+
+    private bool IsCryptoFactoryChanged() =>
+        CryptoProviderFactory.Default != _cryptoFactory || _cryptoFactory.CustomCryptoProvider is not null;
+
+    /// <summary>Asks the record whether the proof is new, for at most <see cref="s_recordTimeLimit"/>.</summary>
+    private async Task<DPoPProofResult> RecordAsync(string proofId, CancellationToken ct)
+    {
+        using var limit = new CancellationTokenSource(s_recordTimeLimit, _clock);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+        try
+        {
+            // The app's code runs on another thread, so the request also goes on when that code blocks its thread.
+            bool isNew = await Task
+                .Run(() => _record.TryAddAsync(proofId, s_keepFor, stop.Token).AsTask(), stop.Token)
+                .WaitAsync(stop.Token)
+                .ConfigureAwait(false);
+
+            return isNew
+                ? new DPoPProofResult(DPoPProofOutcome.Accepted, null)
+                : RefuseProof("The DPoP proof was used before.");
+        }
+        catch (Exception e)
+        {
+            // A canceled request is no failure of the record.
+            ct.ThrowIfCancellationRequested();
+
+            // The message of the app's exception can hold anything, so only its type goes to the log.
+            return RecordIsUnavailable(limit.IsCancellationRequested
+                ? "The record of used DPoP proofs gave no answer in time."
+                : $"The record of used DPoP proofs failed with {e.GetType()}.");
+        }
+    }
 }

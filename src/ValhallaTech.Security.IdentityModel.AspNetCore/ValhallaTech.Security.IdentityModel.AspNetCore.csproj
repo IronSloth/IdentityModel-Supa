@@ -2,12 +2,20 @@
   <PropertyGroup>
     <Description>ASP.NET Core setup for ValhallaTech token checks, and password rules for ASP.NET Core Identity.</Description>
     <PackageTags>jwt jose aspnetcore identity passwordrules</PackageTags>
+    <!-- Gives the files that both packages compile a namespace of their own here. -->
+    <DefineConstants>$(DefineConstants);ASPNETCORE_COPY</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.IdentityModel.Dpop" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same form check for a DPoP proof as for a token. -->
+    <Compile Include="../ValhallaTech.Security.IdentityModel/StrictJson.cs" LinkBase="Shared" />
+    <Compile Include="../ValhallaTech.Security.IdentityModel/TokenFormCheck.cs" LinkBase="Shared" />
   </ItemGroup>
 
   <ItemGroup>

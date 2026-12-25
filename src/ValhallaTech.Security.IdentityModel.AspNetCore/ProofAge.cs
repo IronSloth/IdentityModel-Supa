@@ -15,5 +15,5 @@ internal static class ProofAge
     /// <param name="issuedAt">The proof's <c>iat</c>.</param>
     /// <param name="now">The time on the app's clock.</param>
     /// <returns>Whether the proof is recent.</returns>
-    internal static bool IsRecent(DateTimeOffset issuedAt, DateTimeOffset now) => false;
+    internal static bool IsRecent(DateTimeOffset issuedAt, DateTimeOffset now) => now - issuedAt <= s_limit;
 }

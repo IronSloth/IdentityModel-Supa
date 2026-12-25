@@ -1,7 +1,12 @@
 using System;
 using System.Text.Json;
 
+// The AspNetCore package compiles a copy of this file, and two types cannot share one full name.
+#if ASPNETCORE_COPY
+namespace ValhallaTech.Security.IdentityModel.AspNetCore;
+#else
 namespace ValhallaTech.Security.IdentityModel;
+#endif
 
 /// <summary>Reads JSON from outside the app.</summary>
 internal static class StrictJson
