@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 
 namespace ValhallaTech.Security.IdentityModel;
 
@@ -10,15 +13,27 @@ namespace ValhallaTech.Security.IdentityModel;
 /// </summary>
 internal sealed class EncryptedTokenReader
 {
-    /// <summary>The answer for every token. Opening is not built yet.</summary>
-    private readonly string? _content;
+    private readonly Dictionary<string, DecryptionKey> _keys = new(StringComparer.Ordinal);
 
     /// <summary>Takes the keys, by key ID.</summary>
     /// <param name="keys">The app's decryption keys. With none, no token opens.</param>
-    /// <exception cref="ArgumentException">Two keys have the same key ID. The message names the ID.</exception>
+    /// <exception cref="ArgumentException">
+    /// A key is null, or two keys have the same key ID. The message names the ID.
+    /// </exception>
     internal EncryptedTokenReader(IEnumerable<DecryptionKey> keys)
     {
-        _content = null;
+        foreach (DecryptionKey key in keys)
+        {
+            if (key is null)
+            {
+                throw new ArgumentException("A decryption key is null.", nameof(keys));
+            }
+
+            if (!_keys.TryAdd(key.KeyId, key))
+            {
+                throw new ArgumentException($"Two decryption keys have the key ID '{key.KeyId}'.", nameof(keys));
+            }
+        }
     }
 
     /// <summary>
@@ -28,7 +43,8 @@ internal sealed class EncryptedTokenReader
     /// <param name="wrappingKey">The derived key of 32 bytes.</param>
     /// <param name="wrappedKey">The token's second part, decoded. Any bytes are allowed.</param>
     /// <returns>A key of 32 bytes. The caller clears it after use.</returns>
-    internal static byte[] UnwrapContentKey(ReadOnlySpan<byte> wrappingKey, ReadOnlySpan<byte> wrappedKey) => [];
+    internal static byte[] UnwrapContentKey(ReadOnlySpan<byte> wrappingKey, ReadOnlySpan<byte> wrappedKey) =>
+        UnwrapContentKey(wrappingKey, wrappedKey, out _);
 
     /// <summary>
     /// Opens a token whose header has <c>alg</c> <c>ECDH-ES+A256KW</c>, <c>enc</c> <c>A256GCM</c>, <c>cty</c> <c>JWT</c>,
@@ -40,7 +56,105 @@ internal sealed class EncryptedTokenReader
     /// <returns>Whether the token opened.</returns>
     internal bool TryOpen(TokenForm form, [NotNullWhen(true)] out string? content)
     {
-        content = _content;
-        return content is not null;
+        content = null;
+        JsonElement header = form.Header;
+        if (StrictJson.ReadText(header, "alg") != HouseEncryption.Algorithm
+            || StrictJson.ReadText(header, "enc") != HouseEncryption.ContentAlgorithm
+            || StrictJson.ReadText(header, "cty") != HouseEncryption.ContentType
+            || !header.TryGetProperty("epk", out JsonElement epk)
+            || !P384Point.TryRead(epk, out ECPoint sender)
+            || !TryReadParty(header, "apu", out byte[] partyUInfo)
+            || !TryReadParty(header, "apv", out byte[] partyVInfo)
+            || StrictJson.ReadText(header, "kid") is not string keyId
+            || !_keys.TryGetValue(keyId, out DecryptionKey? key)
+            || !StrictBase64Url.TryDecode(form.Parts[1], out byte[] wrappedKey)
+            || !StrictBase64Url.TryDecode(form.Parts[2], out byte[] iv)
+            || iv.Length != HouseEncryption.IvLength
+            || !StrictBase64Url.TryDecode(form.Parts[3], out byte[] encrypted)
+            || !StrictBase64Url.TryDecode(form.Parts[4], out byte[] tag)
+            || tag.Length != HouseEncryption.TagLength
+            || key.DeriveWrappingKey(sender, partyUInfo, partyVInfo) is not byte[] wrappingKey)
+        {
+            return false;
+        }
+
+        byte[] contentKey = [];
+        byte[] decrypted = new byte[encrypted.Length];
+        try
+        {
+            contentKey = UnwrapContentKey(wrappingKey, wrappedKey, out bool isUnwrapped);
+            using var gcm = new AesGcm(contentKey, HouseEncryption.TagLength);
+            try
+            {
+                gcm.Decrypt(iv, encrypted, tag, decrypted, Encoding.ASCII.GetBytes(form.Parts[0]));
+            }
+            catch (AuthenticationTagMismatchException)
+            {
+                UnwrapOnceMore(wrappingKey, isUnwrapped);
+                return false;
+            }
+
+            content = Encoding.UTF8.GetString(decrypted);
+            return true;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(wrappingKey);
+            CryptographicOperations.ZeroMemory(contentKey);
+            CryptographicOperations.ZeroMemory(decrypted);
+        }
+    }
+
+    /// <summary>Reads <c>apu</c> or <c>apv</c>. A missing one gives no bytes, and one that is not base64url is refused.</summary>
+    private static bool TryReadParty(JsonElement header, string name, out byte[] info)
+    {
+        info = [];
+        return !header.TryGetProperty(name, out _) || StrictBase64Url.TryDecode(StrictJson.ReadText(header, name), out info);
+    }
+
+    private static byte[] UnwrapContentKey(
+        ReadOnlySpan<byte> wrappingKey,
+        ReadOnlySpan<byte> wrappedKey,
+        out bool isUnwrapped)
+    {
+        // Both random values are made for every token. One takes the place of a wrap that has another length.
+        byte[] randomKey = RandomNumberGenerator.GetBytes(HouseEncryption.KeyLength);
+        byte[] randomWrap = RandomNumberGenerator.GetBytes(HouseEncryption.WrappedKeyLength);
+        byte[] contentKey = new byte[HouseEncryption.KeyLength];
+
+        isUnwrapped = TryUnwrap(
+            wrappingKey,
+            wrappedKey.Length == HouseEncryption.WrappedKeyLength ? wrappedKey : randomWrap,
+            contentKey);
+        return isUnwrapped ? contentKey : randomKey;
+    }
+
+    /// <summary>
+    /// Opens a second key wrap after the check of the content failed. Every failure then has one wrap that opens and one
+    /// that does not, in either order, because the two take different times.
+    /// </summary>
+    private static void UnwrapOnceMore(ReadOnlySpan<byte> wrappingKey, bool isUnwrapped)
+    {
+        byte[] unused = new byte[HouseEncryption.KeyLength];
+        using var aes = Aes.Create();
+        aes.SetKey(wrappingKey);
+        byte[] wrap = aes.EncryptKeyWrap(unused);
+        wrap[0] ^= isUnwrapped ? (byte)1 : (byte)0;
+        TryUnwrap(wrappingKey, wrap, unused);
+    }
+
+    /// <summary>Opens a key wrap of the right length. When it does not open, the destination holds only zeros.</summary>
+    private static bool TryUnwrap(ReadOnlySpan<byte> wrappingKey, ReadOnlySpan<byte> wrappedKey, Span<byte> destination)
+    {
+        using var aes = Aes.Create();
+        aes.SetKey(wrappingKey);
+        try
+        {
+            return aes.TryDecryptKeyWrap(wrappedKey, destination, out _);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 }

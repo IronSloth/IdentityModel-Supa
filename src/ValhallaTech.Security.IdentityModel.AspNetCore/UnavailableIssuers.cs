@@ -19,18 +19,21 @@ internal sealed class UnavailableIssuers
     {
         if (result.IssuerUnavailable)
         {
-            return ImmutableInterlocked.Update(ref _issuers, static (issuers, issuer) => issuers.Add(issuer), ReadIssuer(token));
+            return ImmutableInterlocked.Update(ref _issuers, static (issuers, issuer) => issuers.Add(issuer), ReadIssuer(token, result));
         }
 
         // A refused token does not show that its issuer is back, because it may be refused before the keys are needed.
         if (result.IsValid && !_issuers.IsEmpty)
         {
-            ImmutableInterlocked.Update(ref _issuers, static (issuers, issuer) => issuers.Remove(issuer), ReadIssuer(token));
+            ImmutableInterlocked.Update(ref _issuers, static (issuers, issuer) => issuers.Remove(issuer), ReadIssuer(token, result));
         }
 
         return false;
     }
 
-    /// <summary>Reads the issuer of a token whose form the validator has already checked.</summary>
-    private static string ReadIssuer(string token) => new JsonWebToken(token).Issuer;
+    /// <summary>
+    /// Gives the issuer that the validator found, because an encrypted token does not show its issuer. A result without one
+    /// is about a signed token, whose form the validator has already checked.
+    /// </summary>
+    private static string ReadIssuer(string token, TokenCheckResult result) => result.Issuer ?? new JsonWebToken(token).Issuer;
 }

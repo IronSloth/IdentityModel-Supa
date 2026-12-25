@@ -1,5 +1,7 @@
 using System;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace ValhallaTech.Security.IdentityModel;
 
@@ -23,5 +25,32 @@ internal static class ConcatKdf
         string algorithm,
         ReadOnlySpan<byte> partyUInfo,
         ReadOnlySpan<byte> partyVInfo,
-        int keyLength) => [];
+        int keyLength)
+    {
+        byte[] otherInfo =
+        [
+            .. ToBytes(algorithm.Length), .. Encoding.ASCII.GetBytes(algorithm),
+            .. ToBytes(partyUInfo.Length), .. partyUInfo,
+            .. ToBytes(partyVInfo.Length), .. partyVInfo,
+            .. ToBytes(keyLength * 8),
+        ];
+
+        // .NET hashes the round number, the secret and the rest. It never gives out the secret, and clears it itself.
+        byte[] hash = ownKey.DeriveKeyFromHash(otherKey, HashAlgorithmName.SHA256, ToBytes(1), otherInfo);
+        if (keyLength == hash.Length)
+        {
+            return hash;
+        }
+
+        byte[] key = hash[..keyLength];
+        CryptographicOperations.ZeroMemory(hash);
+        return key;
+    }
+
+    private static byte[] ToBytes(int number)
+    {
+        byte[] bytes = new byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(bytes, number);
+        return bytes;
+    }
 }

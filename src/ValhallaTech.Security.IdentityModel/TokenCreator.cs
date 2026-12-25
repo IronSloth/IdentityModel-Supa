@@ -24,9 +24,6 @@ public sealed class TokenCreator
     /// <summary>No object in a claim's value, at any depth, may have a name twice.</summary>
     private static readonly JsonSerializerOptions s_claimOptions = new() { AllowDuplicateProperties = false };
 
-    /// <summary>An empty header and four empty parts. Encrypting is not built yet.</summary>
-    private readonly string _emptyEncryptedToken = "e30....";
-
     private readonly string _issuer;
     private readonly SigningKey _key;
     private readonly TimeProvider _clock;
@@ -108,7 +105,7 @@ public sealed class TokenCreator
     /// message names it, and no token is made.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
-    public Task<string> CreateEncryptedAsync(
+    public async Task<string> CreateEncryptedAsync(
         TokenDescription token,
         EncryptionKey recipient,
         CancellationToken ct = default)
@@ -116,7 +113,7 @@ public sealed class TokenCreator
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(recipient);
 
-        return Task.FromResult(_emptyEncryptedToken);
+        return recipient.Encrypt(await CreateSignedAsync(token, ct).ConfigureAwait(false));
     }
 
     private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)

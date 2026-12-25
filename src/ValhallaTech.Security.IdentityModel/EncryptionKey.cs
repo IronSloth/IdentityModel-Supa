@@ -1,5 +1,9 @@
 using System;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.IdentityModel.Tokens;
 
 namespace ValhallaTech.Security.IdentityModel;
@@ -10,8 +14,18 @@ namespace ValhallaTech.Security.IdentityModel;
 /// </summary>
 public sealed class EncryptionKey
 {
-    private EncryptionKey()
+    /// <summary>The text is encoded again and never shown in a web page, so only what JSON itself needs is escaped.</summary>
+    private static readonly JsonSerializerOptions s_headerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>The key itself. Threads can share it, which they cannot do with a key object of .NET.</summary>
+    private readonly ECPoint _point;
+    private readonly string _keyId;
+
+    private EncryptionKey(ECPoint point, string? keyId)
     {
+        TokenKey.ThrowIfNotKeyId(keyId);
+        _point = point;
+        _keyId = keyId ?? P384Point.ThumbprintOf(point);
     }
 
     /// <summary>Uses a public elliptic curve Diffie-Hellman key that the app already has.</summary>
@@ -28,7 +42,7 @@ public sealed class EncryptionKey
     public static EncryptionKey FromECDiffieHellman(ECDiffieHellmanPublicKey key, string? keyId = null)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return new EncryptionKey();
+        return new EncryptionKey(P384Point.Of(key.ExportParameters()), keyId);
     }
 
     /// <summary>Reads a public encryption key from a JSON Web Key.</summary>
@@ -46,6 +60,78 @@ public sealed class EncryptionKey
     public static EncryptionKey FromJsonWebKey(JsonWebKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return new EncryptionKey();
+        string? problem = JwkParts.HasPrivatePart(key) ? "it holds a private part" : JwkParts.FindEncryptionProblem(key);
+        if (problem is not null)
+        {
+            throw NewKeyError(key, problem);
+        }
+
+        try
+        {
+            return new EncryptionKey(JwkParts.ReadP384Point(key), key.Kid);
+        }
+        catch (CryptographicException e)
+        {
+            throw NewKeyError(key, "its parts do not make a key", e);
+        }
     }
+
+    /// <summary>Encrypts a signed token for this key. Every call uses a new sender key, content key and IV.</summary>
+    /// <param name="signedToken">The signed token in its compact form.</param>
+    /// <returns>The encrypted token in its compact form.</returns>
+    internal string Encrypt(string signedToken)
+    {
+        using var sender = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP384);
+        using ECDiffieHellman recipient = P384Point.ToKey(_point);
+        using ECDiffieHellmanPublicKey recipientKey = recipient.PublicKey;
+        var header = new JsonObject
+        {
+            ["alg"] = HouseEncryption.Algorithm,
+            ["enc"] = HouseEncryption.ContentAlgorithm,
+            ["kid"] = _keyId,
+            ["cty"] = HouseEncryption.ContentType,
+            ["epk"] = P384Point.Write(sender.ExportParameters(includePrivateParameters: false).Q),
+        };
+        string encodedHeader = JwkParts.Encode(Encoding.UTF8.GetBytes(header.ToJsonString(s_headerOptions)));
+
+        byte[] wrappingKey = [];
+        byte[] contentKey = RandomNumberGenerator.GetBytes(HouseEncryption.KeyLength);
+        byte[] content = Encoding.ASCII.GetBytes(signedToken);
+        try
+        {
+            wrappingKey = ConcatKdf.DeriveKey(
+                sender,
+                recipientKey,
+                HouseEncryption.Algorithm,
+                partyUInfo: [],
+                partyVInfo: [],
+                HouseEncryption.KeyLength);
+            using var aes = Aes.Create();
+            aes.SetKey(wrappingKey);
+            byte[] wrappedKey = aes.EncryptKeyWrap(contentKey);
+
+            byte[] iv = RandomNumberGenerator.GetBytes(HouseEncryption.IvLength);
+            byte[] encrypted = new byte[content.Length];
+            byte[] tag = new byte[HouseEncryption.TagLength];
+            using var gcm = new AesGcm(contentKey, HouseEncryption.TagLength);
+            gcm.Encrypt(iv, content, encrypted, tag, Encoding.ASCII.GetBytes(encodedHeader));
+
+            return string.Join(
+                '.',
+                encodedHeader,
+                JwkParts.Encode(wrappedKey),
+                JwkParts.Encode(iv),
+                JwkParts.Encode(encrypted),
+                JwkParts.Encode(tag));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(wrappingKey);
+            CryptographicOperations.ZeroMemory(contentKey);
+            CryptographicOperations.ZeroMemory(content);
+        }
+    }
+
+    private static ArgumentException NewKeyError(JsonWebKey key, string problem, Exception? cause = null) =>
+        new($"The key '{key.Kid}' with alg '{key.Alg}' cannot encrypt: {problem}.", nameof(key), cause);
 }

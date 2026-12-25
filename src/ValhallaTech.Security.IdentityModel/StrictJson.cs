@@ -27,4 +27,25 @@ internal static class StrictJson
 
         return json.ValueKind is JsonValueKind.Object;
     }
+
+    /// <summary>Gives the text of a member, or null when the member is missing or is not text.</summary>
+    /// <param name="json">A JSON object.</param>
+    /// <param name="name">The member's name.</param>
+    internal static string? ReadText(JsonElement json, string name)
+    {
+        if (!json.TryGetProperty(name, out JsonElement value) || value.ValueKind is not JsonValueKind.String)
+        {
+            return null;
+        }
+
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // Half of a surrogate pair is not text.
+            return null;
+        }
+    }
 }
