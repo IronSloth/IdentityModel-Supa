@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Http;
@@ -38,6 +39,10 @@ public sealed class ProofPathTests : IDisposable
     [InlineData("https://api.test?a", "/")]
     [InlineData("https://api.test/a/../me", "/a/../me")]
     [InlineData("https://api.test/me%20", "/me%20")]
+    [InlineData("https://api.test/a b", "/a%20b")]
+    [InlineData("https://api.test/caf\u00e9", "/caf%C3%A9")]
+    [InlineData("https://api.test/caf\u00e9%20b", "/caf%C3%A9%20b")]
+    [InlineData("https://api.test/100%", "/100%25")]
     public async Task Should_AcceptTheProof_When_ItNamesThePath(string named, string target)
     {
         DPoPProofResult result = await CheckAsync(_scenario.NewStep(), $"\"{named}\"", target);
@@ -46,8 +51,8 @@ public sealed class ProofPathTests : IDisposable
     }
 
     /// <summary>
-    /// The path is not written as an address must have it, or in another way than in the request. That is a normal refusal, and
-    /// never an exception.
+    /// The <c>htu</c> has no path that can be read, or another one than the request. That is a normal refusal, and never an
+    /// exception.
     /// </summary>
     /// <param name="htu">The JSON text of the <c>htu</c>.</param>
     /// <param name="target">The target of the request.</param>
@@ -57,7 +62,12 @@ public sealed class ProofPathTests : IDisposable
     [InlineData("\"https:\\\\\\\\api.test\\\\me\"", "/me")]
     [InlineData("\"https://api.test\\\\me\"", "/me")]
     [InlineData("\"https://api.test/a/../me\"", "/me")]
-    [InlineData("\"https://api.test/caf\u00e9\"", "/caf%C3%A9")]
+    [InlineData("\"https://api.test\\\\\"", "/")]
+    [InlineData("\"https://api.test/a\\\\b\"", "/a/b")]
+    [InlineData("\"https://api.test/a\\\\b\"", "/a%5Cb")]
+    [InlineData("\"https://api.test/cafe\\u0301\"", "/caf%C3%A9")]
+    [InlineData("\"https://api.test/me\\u0000\"", "/me")]
+    [InlineData("\"https://api.test/a#b\"", "/a%23b")]
     [InlineData("\"https://api.test/me#\\ud800\"", "/me")]
     [InlineData("[\"https://api.test/me\"]", "/me")]
     [InlineData("\"/me\"", "/me")]
@@ -89,7 +99,35 @@ public sealed class ProofPathTests : IDisposable
         ProofScenario.ShouldRefuse(result, DPoPProofOutcome.ProofRefused, token, proof);
     }
 
-    /// <summary>Changes each path in one place, and uses a proof for the one path at the other, both ways.</summary>
+    /// <summary>
+    /// Each row is <c>/a b</c> with other characters encoded. Each one counts for the encoded space, and none for the encoded
+    /// percent sign.
+    /// </summary>
+    /// <param name="named">The path in the proof.</param>
+    [Theory(DisplayName = "DPoPProofStep: reads every spelling of a path with a space as that path")]
+    [InlineData("/a b")]
+    [InlineData("/a%20b")]
+    [InlineData("/%61 b")]
+    [InlineData("/%61%20b")]
+    [InlineData("/a %62")]
+    [InlineData("/a%20%62")]
+    [InlineData("/%61 %62")]
+    [InlineData("/%61%20%62")]
+    public async Task Should_AcceptEverySpelling_When_ThePathHasASpace(string named)
+    {
+        DPoPProofStep step = _scenario.NewStep();
+
+        DPoPProofResult space = await CheckAsync(step, $"\"{Origin}{named}\"", "/a%20b");
+        DPoPProofResult percentSign = await CheckAsync(step, $"\"{Origin}{named}\"", "/a%2520b");
+
+        space.Outcome.Should().Be(DPoPProofOutcome.Accepted);
+        percentSign.Outcome.Should().Be(DPoPProofOutcome.ProofRefused);
+    }
+
+    /// <summary>
+    /// Changes each path in one place, and uses a proof for the one path at the other, both ways. The proof has its path as it
+    /// is, and decoded.
+    /// </summary>
     [Fact(DisplayName = "DPoPProofStep: accepts a proof for a path with one change only when it reads the same")]
     public async Task Should_HaveOneReading_When_AProofCountsForAChangedPath()
     {
@@ -97,15 +135,22 @@ public sealed class ProofPathTests : IDisposable
         [
             .. from path in s_paths
                from changed in ChangesOf(path)
-               where IsSameForThePackage(path, changed) // The package itself refuses the others.
-               from pair in new[] { (path, changed), (changed, path) }
+               from pair in new[]
+               {
+                   (Sent: path, Named: changed),
+                   (Sent: path, Named: Uri.UnescapeDataString(changed)),
+                   (Sent: changed, Named: path),
+                   (Sent: changed, Named: Uri.UnescapeDataString(path)),
+                   (Sent: changed, Named: Uri.UnescapeDataString(changed)),
+               }
+               where IsSameForThePackage(pair.Sent, pair.Named) // The package itself refuses the others.
                select pair,
         ];
         DPoPProofStep step = _scenario.NewStep();
         List<(string Sent, string Named)> accepted = [];
         foreach ((string sent, string named) in pairs)
         {
-            DPoPProofResult result = await CheckAsync(step, $"\"{Origin}{named}\"", sent);
+            DPoPProofResult result = await CheckAsync(step, JsonSerializer.Serialize(Origin + named), sent);
             if (result.Outcome == DPoPProofOutcome.Accepted)
             {
                 accepted.Add((sent, named));
@@ -113,7 +158,8 @@ public sealed class ProofPathTests : IDisposable
         }
 
         pairs.Should().Contain([("/users/%C3%A9", "/users/%C3%A9%20"), ("/users/a%41%20", "/users/a%41")]);
-        accepted.Should().Contain([("/users/7", "/user%73/7"), ("/user%73/7", "/users/7")])
+        accepted.Should()
+            .Contain([("/users/7", "/user%73/7"), ("/user%73/7", "/users/7"), ("/user%73/%C3%A9", "/users/\u00e9")])
             .And.OnlyContain(pair => Read(pair.Sent) == Read(pair.Named));
     }
 

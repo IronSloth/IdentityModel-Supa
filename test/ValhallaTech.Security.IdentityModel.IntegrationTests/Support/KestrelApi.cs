@@ -28,6 +28,9 @@ internal sealed class KestrelApi : IAsyncDisposable
 
     private KestrelApi(WebApplication app) => _app = app;
 
+    /// <summary>The address of the server, without a slash at its end.</summary>
+    public string Address => _app.Urls.Single();
+
     /// <summary>Starts the API with the settings of a scenario.</summary>
     /// <param name="scenario">The issuer and the clock.</param>
     /// <param name="pipeline">Adds the app's middleware. By default, every address needs sign-in.</param>
@@ -123,7 +126,7 @@ internal sealed class KestrelApi : IAsyncDisposable
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var client = new TcpClient();
-        await client.ConnectAsync("127.0.0.1", new Uri(_app.Urls.Single()).Port, cancellationToken);
+        await client.ConnectAsync("127.0.0.1", new Uri(Address).Port, cancellationToken);
         NetworkStream stream = client.GetStream();
         await stream.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken);
         using var reader = new StreamReader(stream, Encoding.ASCII);

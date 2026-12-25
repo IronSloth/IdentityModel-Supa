@@ -64,6 +64,9 @@ public class CallerAddressTests
     [InlineData("/7", "/base", "/users/7")]
     [InlineData("/base/users/7", "/base", "/7")]
     [InlineData("/users/7", "/a%41", "/users/7")]
+    [InlineData("http://api.test/users/7%20", "", "/users/7")]
+    [InlineData("http://api.test/users/7", "", "/v1/users/7")]
+    [InlineData("http://api.test/users/7", "", "")]
     public void Should_GiveNothing_When_TheTargetHasNoUsablePath(string target, string pathBase, string path) =>
         Read(target, pathBase, path).Should().BeNull();
 
@@ -105,6 +108,20 @@ public class CallerAddressTests
                 request.Scheme = "http";
                 request.Host = new HostString("m\u00fcnchen.test", 8080);
             }).Should().Be("http://xn--mnchen-3ya.test:8080/users/7");
+
+    /// <summary>A proof never has a backslash in its address, because <see cref="Uri"/> reads it as a slash.</summary>
+    /// <param name="address">The address of the request.</param>
+    /// <param name="named">The address in the proof. With <c>%5C</c> for the backslash, it has the path of the request.</param>
+    [Theory(DisplayName = "CallerAddress: finds no path in a proof with a backslash")]
+    [InlineData("https://api.test/a%5Cb", "https://api.test/a\\b")]
+    [InlineData("https://api.test/a%5C", "https://api.test/a\\?q=1")]
+    public void Should_NotHaveThePath_When_TheProofHasABackslash(string address, string named)
+    {
+        var sent = new Uri(address);
+
+        CallerAddress.HasPathOf(sent, named.Replace("\\", "%5C", StringComparison.Ordinal)).Should().BeTrue();
+        CallerAddress.HasPathOf(sent, named).Should().BeFalse();
+    }
 
     private static string? Read(string target, string? pathBase, string path, Action<HttpRequest>? change = null)
     {

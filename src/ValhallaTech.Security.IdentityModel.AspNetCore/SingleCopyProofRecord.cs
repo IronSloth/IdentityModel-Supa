@@ -7,11 +7,17 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore;
 
 /// <summary>Remembers used DPoP proofs in memory, for an API that runs as one copy. Threads can share it.</summary>
 /// <remarks>
-/// The date of the clock decides, so a proof counts once as long as the clocks of the API and the caller are right when the
-/// proof is made and whenever it comes. The API's date may go ahead and come back in between. A step back of less than 30
-/// seconds changes nothing. When a proof that has left the memory can be recent again, the record cannot say whether a
-/// proof is new, so <see cref="TryAddAsync"/> throws. That ends when such a proof is too old, and it never lasts longer than
-/// the time that a proof is held.
+/// <para>
+/// Until the API restarts, a proof counts once, also when the date of the API's clock goes ahead or back. A step back of less
+/// than 30 seconds changes nothing. When a proof that has left the memory can be recent again, the record cannot say whether
+/// a proof is new, so <see cref="TryAddAsync"/> throws, however long that lasts. It ends when the date is late enough that
+/// every proof that has left the memory is too old.
+/// </para>
+/// <para>
+/// So when the API accepted proofs while its date was far ahead, and the date is then corrected, the API can answer 503 until
+/// the date gets that far again, or until the API restarts. A proof is accepted at such a date only when its own time fits
+/// that date, so this needs callers whose clocks were ahead too.
+/// </para>
 /// </remarks>
 /// <param name="clock">The app's clock. It decides when a proof has been held long enough.</param>
 internal sealed class SingleCopyProofRecord(TimeProvider clock) : IDPoPProofRecord
@@ -29,7 +35,7 @@ internal sealed class SingleCopyProofRecord(TimeProvider clock) : IDPoPProofReco
     /// <summary>The same proofs, with the one that leaves first in front, so dropping old ones never reads the others.</summary>
     private readonly PriorityQueue<string, DateTimeOffset> _byEnd = new();
 
-    /// <summary>The latest end of a proof that has left the memory, or less after the date went far back.</summary>
+    /// <summary>The latest end of all proofs that have left the memory. It never goes back.</summary>
     private DateTimeOffset _droppedEnd = DateTimeOffset.MinValue;
 
     /// <summary>
@@ -59,19 +65,15 @@ internal sealed class SingleCopyProofRecord(TimeProvider clock) : IDPoPProofReco
                 _byEnd.Dequeue();
                 _proofs.Remove(oldest);
 
-                // Proofs leave in the order of their ends, so this is the latest end so far.
-                _droppedEnd = end;
+                // A proof that is held for a shorter time can leave later and still have an earlier end.
+                _droppedEnd = end > _droppedEnd ? end : _droppedEnd;
             }
 
             if (now + s_allowedStepBack <= _droppedEnd)
             {
-                // A proof first used at date d is recent up to and including d + 120 seconds, and its end is d + 180.
-                // The record answers again after d + 150, or more than 150 seconds after the first call that came here.
-                // When the date went ahead and is right again, that call has the date d or later, and the proof is then
-                // too old. This needs clocks that are right when the proof is made and when it comes back.
-                DateTimeOffset latest = now + keepFor;
-                _droppedEnd = latest < _droppedEnd ? latest : _droppedEnd;
-
+                // A proof first used at date d is recent up to and including d + 120 seconds. It leaves the memory only when
+                // the date has reached its end, d + 180, and from then on the record answers only after d + 150. The proof is
+                // then too old, whatever the date did in between.
                 throw new InvalidOperationException("The date went back too far to say whether a proof is new.");
             }
 

@@ -35,5 +35,10 @@ public sealed class DPoPOptions
     /// States that only one copy of the API runs at any time, also while a new version replaces the old one. The proofs are
     /// then remembered in the app's memory, and a restart forgets them. False by default.
     /// </summary>
+    /// <remarks>
+    /// When the date of the API's clock goes back, the API can answer 503 to requests with a correct proof, because it cannot
+    /// tell whether a proof is new. That ends when the date is late enough again, or when the API restarts. It takes long when
+    /// the API accepted proofs while its date was far ahead, which needs callers whose clocks were ahead too.
+    /// </remarks>
     public bool RunsAsOneCopy { get; set; }
 }
