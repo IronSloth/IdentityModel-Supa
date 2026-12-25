@@ -23,8 +23,9 @@ internal sealed class UnavailableIssuers
     /// <returns>Whether the token's issuer was available until now, and no longer is.</returns>
     internal bool HasNewOutage(string token, TokenCheckResult result)
     {
-        // A refused token does not show that its issuer is back, because it may be refused before the keys are needed.
-        if (!result.IssuerUnavailable && (!result.IsValid || _outages == 0))
+        // A refused result without a read number says nothing about the issuer, because the token was refused before its keys
+        // were needed.
+        if (!result.IssuerUnavailable && ((!result.IsValid && result.IssuerReadNumber == 0) || _outages == 0))
         {
             return false;
         }

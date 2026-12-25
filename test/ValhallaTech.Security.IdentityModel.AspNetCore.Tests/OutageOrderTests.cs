@@ -8,9 +8,8 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore.Tests;
 /// <summary>Tests <see cref="UnavailableIssuers"/> with checks that end in another order than their reads.</summary>
 public class OutageOrderTests
 {
-    private static readonly string s_token =
-        $"{Base64UrlEncoder.Encode("""{"alg":"ES384"}""")}."
-        + $"{Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { iss = "https://issuer.test" }))}.AAAA";
+    private static readonly string s_token = MakeToken("https://issuer.test");
+    private static readonly string s_otherToken = MakeToken("https://other.test");
 
     private readonly UnavailableIssuers _issuers = new();
 
@@ -34,6 +33,26 @@ public class OutageOrderTests
         HasNewOutage(Unavailable(read: 2)).Should().BeFalse("that outage is over");
         HasNewOutage(Unavailable(read: 4)).Should().BeTrue("this is the next outage");
     }
+
+    /// <summary>Two issuers are down at the same time, and only one comes back.</summary>
+    [Fact(DisplayName = "UnavailableIssuers: two issuers that are down each have their own outages")]
+    public void Should_WarnForEachIssuer_When_TwoAreDownAtTheSameTime()
+    {
+        HasNewOutage(Unavailable(read: 2)).Should().BeTrue();
+        _issuers.HasNewOutage(s_otherToken, Unavailable(read: 2)).Should().BeTrue("the other issuer is down too");
+
+        HasNewOutage(Accepted(read: 3)).Should().BeFalse();
+        HasNewOutage(Unavailable(read: 4)).Should().BeTrue("the first issuer is down again");
+        _issuers.HasNewOutage(s_otherToken, Unavailable(read: 4)).Should().BeFalse("its outage never ended");
+
+        HasNewOutage(Accepted(read: 5)).Should().BeFalse();
+        _issuers.HasNewOutage(s_otherToken, Accepted(read: 5)).Should().BeFalse();
+        _issuers.HasNewOutage(s_otherToken, Unavailable(read: 6)).Should().BeTrue("the other issuer had come back");
+    }
+
+    private static string MakeToken(string issuer) =>
+        $"{Base64UrlEncoder.Encode("""{"alg":"ES384"}""")}."
+        + $"{Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { iss = issuer }))}.AAAA";
 
     private static TokenCheckResult Accepted(long read) => new() { IsValid = true, IssuerReadNumber = read };
 

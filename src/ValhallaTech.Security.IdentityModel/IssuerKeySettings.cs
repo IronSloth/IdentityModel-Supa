@@ -18,8 +18,9 @@ internal sealed class IssuerKeySettings(IssuerKey key, TokenValidationParameters
     internal TokenValidationParameters Parameters => parameters;
 
     /// <summary>
-    /// Whether a key that was read again is still this one. The kind and the size of a key settle its algorithm, so the
-    /// thumbprint is enough.
+    /// Whether a key that was read again is still this one. The thumbprint is enough, because it settles the algorithm too:
+    /// the kind and the size of an EC or ML-DSA key name it, and an RSA key counts for the one algorithm that the app set
+    /// for its outside provider.
     /// </summary>
     internal bool IsFor(IssuerKey other) =>
         ReferenceEquals(other, key) || _thumbprint.AsSpan().SequenceEqual(other.Key.ComputeJwkThumbprint());

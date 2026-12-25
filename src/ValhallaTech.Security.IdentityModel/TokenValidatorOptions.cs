@@ -59,6 +59,15 @@ public class TokenValidatorOptions
     /// The public keys of <see cref="Issuer"/>, when the app has them. Empty by default, and never null. When it holds a
     /// key, the issuer is never contacted, and <see cref="MetadataAddress"/> must be null.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Keys that the app gives count until it builds a new validator, so withdrawing one is the app's task.
+    /// </para>
+    /// <para>
+    /// Keys that are read from an issuer count for at most 60 minutes after the last successful read, with at least 5 minutes
+    /// between two reads.
+    /// </para>
+    /// </remarks>
     public ICollection<JsonWebKey> IssuerKeys { get; } = [];
 
     /// <summary>

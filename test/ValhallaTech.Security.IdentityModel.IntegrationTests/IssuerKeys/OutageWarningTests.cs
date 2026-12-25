@@ -53,4 +53,45 @@ public class OutageWarningTests
             return log.PackageEvents.Count(entry => entry.Level == LogLevel.Warning);
         }
     }
+
+    /// <summary>The issuer comes back while every token that arrives is refused, after its keys were looked at.</summary>
+    [Fact(DisplayName = "API log: warns again when only refused tokens arrived after the recovery")]
+    public async Task Should_WarnAgain_When_OnlyRefusedTokensShowedTheRecovery()
+    {
+        await using var scenario = new KeyRefreshScenario();
+        using var log = new LogCollector();
+        string token = scenario.LongToken(scenario.K1);
+        int signature = token.LastIndexOf('.') + 1;
+        string badToken = token[..signature] + (token[signature] == 'A' ? 'B' : 'A') + token[(signature + 1)..];
+        await using TestApi api = await TestApi.StartAsync(
+            scenario.Configure,
+            scenario.Clock,
+            log.AddTo,
+            TestContext.Current.CancellationToken);
+        await SendAtAsync(token, ApiAnswer.Accepted, 0);
+
+        scenario.Issuer.State = IssuerState.SendsStatus503;
+        int firstOutage = await SendAtAsync(token, ApiAnswer.Accepted, 30, 31);
+        scenario.Issuer.State = IssuerState.Works;
+        await SendAtAsync(badToken, ApiAnswer.Refused, 42, 43);
+        scenario.Issuer.State = IssuerState.SendsStatus503;
+        // The refused token at 72 starts the read that fails, so no accepted token sees the issuer between the outages.
+        await SendAtAsync(badToken, ApiAnswer.Refused, 72);
+        int secondOutage = await SendAtAsync(token, ApiAnswer.Accepted, 73);
+
+        firstOutage.Should().Be(1);
+        secondOutage.Should().Be(2);
+
+        async Task<int> SendAtAsync(string sent, ApiAnswer expected, params int[] minutes)
+        {
+            foreach (int minute in minutes)
+            {
+                scenario.MoveTo(TimeSpan.FromMinutes(minute));
+                ApiAnswer answer = await api.GetMeAsync($"Bearer {sent}", TestContext.Current.CancellationToken);
+                answer.Should().Be(expected, "of the token after {0} minutes", minute);
+            }
+
+            return log.PackageEvents.Count(entry => entry.Level == LogLevel.Warning);
+        }
+    }
 }

@@ -20,6 +20,9 @@ internal sealed class IssuerKeySource(
 {
     private readonly Lock _lock = new();
 
+    /// <summary>The point from which the timer of the clock is measured.</summary>
+    private readonly long _origin = clock.GetTimestamp();
+
     /// <summary>The keys of the last successful read, whatever their age. Only the one running read replaces them.</summary>
     private Dictionary<string, IssuerKeySettings> _keys = new(StringComparer.Ordinal);
 
@@ -54,7 +57,7 @@ internal sealed class IssuerKeySource(
     private IssuerKeyLookup Look(string keyId, out Task? read)
     {
         // The clock is the app's code, so it never runs inside the lock.
-        var now = new Moment(clock.GetUtcNow(), clock.GetTimestamp());
+        var now = new Moment(clock.GetUtcNow(), clock.GetElapsedTime(_origin, clock.GetTimestamp()));
         TaskCompletionSource? newRead = null;
         IssuerKeyLookup lookup;
         lock (_lock)
@@ -89,7 +92,7 @@ internal sealed class IssuerKeySource(
     /// Measures an age by the date and by the timer of the clock, and gives the longer one. The date can be set back, and
     /// the timer can stand still while the machine sleeps.
     /// </summary>
-    private TimeSpan? AgeOf(Moment? past, Moment now)
+    private static TimeSpan? AgeOf(Moment? past, Moment now)
     {
         if (past is not { } then)
         {
@@ -97,7 +100,7 @@ internal sealed class IssuerKeySource(
         }
 
         TimeSpan byDate = now.Utc - then.Utc;
-        TimeSpan byTimer = clock.GetElapsedTime(then.Timestamp, now.Timestamp);
+        TimeSpan byTimer = now.Timer - then.Timer;
         return byDate > byTimer ? byDate : byTimer;
     }
 
@@ -158,5 +161,5 @@ internal sealed class IssuerKeySource(
     }
 
     /// <summary>One time on both parts of the app's clock.</summary>
-    private readonly record struct Moment(DateTimeOffset Utc, long Timestamp);
+    private readonly record struct Moment(DateTimeOffset Utc, TimeSpan Timer);
 }

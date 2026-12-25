@@ -115,6 +115,28 @@ public sealed class KeyRefreshTests : IDisposable
         after.IssuerReadNumber.Should().BeGreaterThan(before.IssuerReadNumber, "it is about a later read");
     }
 
+    /// <summary>The token is signed with a key of another kind under the ID of the issuer's key.</summary>
+    [Fact(DisplayName = "Key refresh: says that the alg is not the algorithm of the key")]
+    public async Task Should_SayTheAlgDoesNotFit_When_ItIsNotTheAlgorithmOfTheKey()
+    {
+        using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        TokenCheckResult result = await _validator.CheckAsync(
+            TestToken.Sign(otherKey, "k1"),
+            TestContext.Current.CancellationToken);
+
+        result.Error.Should().Be("The token's alg is not the algorithm of its key.");
+    }
+
+    /// <summary>The keys can be read, and none has the ID of the token.</summary>
+    [Fact(DisplayName = "Key refresh: says that the kid names no key")]
+    public async Task Should_SayTheKidNamesNoKey_When_TheIssuerHasNoSuchKey()
+    {
+        TokenCheckResult result = await CheckAsync("k2");
+
+        result.Error.Should().Be("The token's kid names no key of its issuer.");
+    }
+
     /// <summary>Keys that the app gave have no age. The issuer is never asked for them.</summary>
     [Fact(DisplayName = "Key refresh: keys from the app count for as long as it runs")]
     public async Task Should_KeepTheKeysOfTheApp_When_HoursHavePassed()
