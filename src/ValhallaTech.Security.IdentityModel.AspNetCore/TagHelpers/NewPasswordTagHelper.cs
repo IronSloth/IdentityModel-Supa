@@ -40,6 +40,9 @@ public class NewPasswordTagHelper : InputTagHelper
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(output);
 
+        // Set before the base helper runs: a password input never gets a value.
+        InputTypeName = "password";
+        output.Attributes.SetAttribute("type", "password");
         ProcessInputTag(context, output);
 
         output.TagName = "input";
