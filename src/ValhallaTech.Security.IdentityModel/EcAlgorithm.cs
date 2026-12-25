@@ -27,4 +27,10 @@ internal sealed record EcAlgorithm(string Name, string CurveName, ECCurve Curve,
         "P-521" => s_es512,
         _ => null,
     };
+
+    /// <summary>
+    /// Whether a key's curve is the one of this algorithm. Another curve can have the same size, so the curve's own
+    /// identifier decides.
+    /// </summary>
+    internal bool IsOn(ECCurve curve) => curve.IsNamed && curve.Oid.Value == Curve.Oid.Value;
 }

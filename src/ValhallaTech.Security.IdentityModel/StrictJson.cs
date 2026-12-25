@@ -28,19 +28,29 @@ internal static class StrictJson
         return json.ValueKind is JsonValueKind.Object;
     }
 
-    /// <summary>Gives the text of a member, or null when the member is missing or is not text.</summary>
-    /// <param name="json">A JSON object.</param>
-    /// <param name="name">The member's name.</param>
-    internal static string? ReadText(JsonElement json, string name)
+    /// <summary>Reads a member that must be of one kind.</summary>
+    /// <param name="json">Any value. Only an object has members.</param>
+    /// <param name="name">The name of the member.</param>
+    /// <param name="kind">The kind that the member must have.</param>
+    /// <param name="member">The member, or an undefined value when there is none of that kind.</param>
+    /// <returns>Whether there is such a member.</returns>
+    internal static bool TryReadMember(JsonElement json, string name, JsonValueKind kind, out JsonElement member)
     {
-        if (!json.TryGetProperty(name, out JsonElement value) || value.ValueKind is not JsonValueKind.String)
+        if (json.ValueKind is JsonValueKind.Object && json.TryGetProperty(name, out member) && member.ValueKind == kind)
         {
-            return null;
+            return true;
         }
 
+        member = default;
+        return false;
+    }
+
+    /// <summary>Reads a member that must be text, or gives null when there is no such member.</summary>
+    internal static string? ReadText(JsonElement json, string name)
+    {
         try
         {
-            return value.GetString();
+            return TryReadMember(json, name, JsonValueKind.String, out JsonElement member) ? member.GetString() : null;
         }
         catch (InvalidOperationException)
         {
