@@ -48,6 +48,10 @@ namespace ValhallaTech.Security.IdentityModel;
 /// an API that uses this library. Then sign with a <see cref="TokenCreator"/> for the second key, and keep the first one in
 /// the set until its last token has ended.
 /// </para>
+/// <para>
+/// <b>A new key gets a new name.</b> When a key is deleted in OpenBao and another one is made under the same name, the
+/// library can go on with the key ID of the deleted key for up to 5 minutes. Tokens that are made in that time are refused.
+/// </para>
 /// </remarks>
 public sealed class OpenBaoSigningKey : SigningKey
 {
@@ -177,22 +181,25 @@ public sealed class OpenBaoSigningKey : SigningKey
     /// </summary>
     /// <param name="refusedVersion">
     /// The version that OpenBao just refused to sign with, or null. Kept details with that latest version do not count, and
-    /// neither does a read that started before a refusal of that version.
+    /// neither does a read that started before a refusal of that version. A running read that a refusal of the same or a later
+    /// version started counts, and it goes before kept details of a version that was refused by then.
     /// </param>
     /// <param name="ct">Ends the wait of this caller.</param>
     private Task<OpenBaoKeyDetails> GetDetailsAsync(int? refusedVersion, CancellationToken ct)
     {
         lock (_lock)
         {
+            // Another caller can have started a read already, after a refusal of this version or of a later one.
+            bool isReadAfterRefusal = _sharedRead is { IsCompleted: false } && refusedVersion <= _sharedReadAfter;
             if (_kept is KeptKey kept
                 && kept.Details.LatestVersion != refusedVersion
+                && !(isReadAfterRefusal && kept.Details.LatestVersion <= _sharedReadAfter)
                 && _clock.GetElapsedTime(kept.ReadAt) < s_keptFor)
             {
                 return Task.FromResult(kept.Details);
             }
 
-            if (_sharedRead is null or { IsCompleted: true }
-                || (refusedVersion is not null && refusedVersion != _sharedReadAfter))
+            if (_sharedRead is null or { IsCompleted: true } || (refusedVersion is not null && !isReadAfterRefusal))
             {
                 _sharedRead = ReadAsync(CancellationToken.None);
                 _sharedReadAfter = refusedVersion;

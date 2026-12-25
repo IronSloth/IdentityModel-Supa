@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Mvc.RazorPages;
 
 namespace ValhallaTech.Security.IdentityModel.IntegrationTests.Pages;
 
-/// <summary>A test form with two new-password fields, which is shown again after each post.</summary>
+/// <summary>A test form with three new-password fields, which is shown again after each post.</summary>
 [IgnoreAntiforgeryToken]
 public class NewPasswordModel : PageModel
 {
@@ -18,6 +18,10 @@ public class NewPasswordModel : PageModel
     [BindProperty]
     [DataType(DataType.Password)]
     public string? TypedPassword { get; set; }
+
+    /// <summary>A plain string property whose tag asks for another type of input.</summary>
+    [BindProperty]
+    public string? TextPassword { get; set; }
 
     /// <summary>Shows the form again with what was posted.</summary>
     public PageResult OnPost() => Page();

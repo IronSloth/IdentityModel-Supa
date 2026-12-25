@@ -20,7 +20,7 @@ namespace ValhallaTech.Security.IdentityModel.Tests;
 internal sealed record OpenBaoRequest(HttpMethod Method, Uri Address, string Credential);
 
 /// <summary>
-/// Stands in for an OpenBao server with one key of two versions. A test can rotate the key, and can change or hold back each
+/// Stands in for an OpenBao server with one key of up to three versions. A test can rotate the key, and can change or hold back each
 /// answer. Every byte of a signature is the number of the version that signed, so a test sees which one it was.
 /// </summary>
 internal sealed class VersionedOpenBao : HttpMessageHandler
@@ -34,7 +34,7 @@ internal sealed class VersionedOpenBao : HttpMessageHandler
     private string[] _publicKeys = NewPublicKeys(SigningAlgorithms.ES384);
     private volatile string _algorithm = SigningAlgorithms.ES384;
 
-    /// <summary>The latest version, 1 or 2.</summary>
+    /// <summary>The latest version, from 1 to 3.</summary>
     internal int LatestVersion { get; set; } = 1;
 
     /// <summary>The first version that may sign. A request for an older one gets <see cref="Refusal"/>.</summary>
@@ -67,7 +67,7 @@ internal sealed class VersionedOpenBao : HttpMessageHandler
 
     /// <summary>The key ID of a version, as the library must write it.</summary>
     internal string KeyIdOf(int version) =>
-        OpenBaoAnswer.TryReadKey(KeyAnswer(2).ToJsonString(), out OpenBaoKeyDetails? key, out string? error)
+        OpenBaoAnswer.TryReadKey(KeyAnswer(_publicKeys.Length).ToJsonString(), out OpenBaoKeyDetails? key, out string? error)
             ? key.PublicKeys[version].Kid
             : throw new InvalidOperationException(error);
 
@@ -110,7 +110,7 @@ internal sealed class VersionedOpenBao : HttpMessageHandler
     }
 
     private static string[] NewPublicKeys(string algorithm) =>
-        [OpenBaoAnswers.NewPublicKey(algorithm), OpenBaoAnswers.NewPublicKey(algorithm)];
+        [.. Enumerable.Range(0, 3).Select(_ => OpenBaoAnswers.NewPublicKey(algorithm))];
 
     private static HttpResponseMessage Json(HttpStatusCode status, JsonObject answer) =>
         new(status) { Content = JsonContent.Create(answer) };

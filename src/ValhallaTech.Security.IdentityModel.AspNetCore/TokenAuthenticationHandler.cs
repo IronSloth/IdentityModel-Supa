@@ -57,7 +57,7 @@ internal sealed partial class TokenAuthenticationHandler(
         TokenCheckResult result = await Options.Validator.CheckAsync(token, Context.RequestAborted).ConfigureAwait(false);
         if (Options.UnavailableIssuers.HasNewOutage(token, result))
         {
-            LogUnreadableIssuerKeys(Logger);
+            LogUnreadableIssuerKeys(Logger, result.Issuer!); // Never null when the issuer's keys were needed.
         }
 
         if (result is not { IsValid: true, Identity: { } identity })
@@ -121,8 +121,9 @@ internal sealed partial class TokenAuthenticationHandler(
         EventId = 1,
         EventName = "IssuerKeysUnreadable",
         Level = LogLevel.Warning,
-        Message = "The keys of a trusted issuer could not be read. Its tokens are refused while no earlier keys count.")]
-    private static partial void LogUnreadableIssuerKeys(ILogger logger);
+        Message = "The keys of the trusted issuer {Issuer} could not be read. "
+            + "Its tokens are refused while no earlier keys count.")]
+    private static partial void LogUnreadableIssuerKeys(ILogger logger, string issuer);
 
     [LoggerMessage(
         EventId = 2,

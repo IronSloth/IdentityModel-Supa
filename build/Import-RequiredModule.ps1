@@ -135,7 +135,7 @@ function Import-RequiredModule {
             Install-PSResource @installParams
         }
         else {
-            # PowerShellGet: the bootstrap SKILL.md always used, now only when installing.
+            # PowerShellGet: needs the NuGet provider, which is set up only when installing.
             if ($Prerelease -and -not (Get-Command -Name 'Install-Module').Parameters.ContainsKey('AllowPrerelease')) {
                 throw "Import-RequiredModule: this host's Install-Module has no -AllowPrerelease (PowerShellGet 1.0.0.1, as Windows PowerShell ships). Install PSResourceGet or a newer PowerShellGet, or pin a stable version."
             }

@@ -48,8 +48,8 @@ internal sealed class UnavailableIssuers
     }
 
     /// <summary>
-    /// Gives the issuer that the validator found, because an encrypted token does not show its issuer. A result without one
-    /// is about a signed token, whose form the validator has already checked.
+    /// Gives the issuer that the validator found, because an encrypted token does not show its issuer. The validator always
+    /// names it when the issuer's keys were needed. Only tests make a result without one, and always for a signed token.
     /// </summary>
     private static string ReadIssuer(string token, TokenCheckResult result) => result.Issuer ?? new JsonWebToken(token).Issuer;
 
