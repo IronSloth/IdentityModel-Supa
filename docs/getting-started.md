@@ -190,4 +190,4 @@ This issuer is for learning. It knows one client, and it signs in no users. For 
 - **Listen on `https` only.** The client sends its secret to `/token`.
 - **Limit how often `/token` and `/keys` can be called.**
 - **Make the key set for each request,** as `/keys` does here. Then a key that you change or take back in OpenBao also changes in the published set.
-- **Change keys in order.** Follow the order under [Keys of an issuer](../src/ValhallaTech.Security.IdentityModel/README.md#keys-of-an-issuer).
+- **Change keys in order.** Follow the order under [Keys of an issuer](../src/ValhallaTech.Security.IdentityModel/README.md#keys-of-an-issuer). For a key that must no longer count, follow [Withdraw a key at once](../src/ValhallaTech.Security.IdentityModel/README.md#withdraw-a-key-at-once).
