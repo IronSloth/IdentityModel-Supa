@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Text;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -29,6 +30,10 @@ internal sealed class DPoPProofStep
     private static readonly DpopProofValidator s_validator = new();
     private static readonly long s_firstPossibleSecond = DateTimeOffset.MinValue.ToUnixTimeSeconds();
     private static readonly long s_lastPossibleSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+    /// <summary>The members that only a private or a symmetric JSON Web Key has.</summary>
+    private static readonly HashSet<string> s_privateMembers =
+        new(["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"], StringComparer.OrdinalIgnoreCase);
 
     private readonly IDPoPProofRecord _record;
     private readonly TimeProvider _clock;
@@ -101,10 +106,11 @@ internal sealed class DPoPProofStep
 
     /// <summary>
     /// Checks in this order: the token's <c>cnf.jkt</c>, that there is exactly one <c>DPoP</c> header, the form of the
-    /// proof, the proof itself with the DPoP package, the path that it names with <see cref="CallerAddress"/>, its age with
-    /// <see cref="ProofAge"/>, its <c>exp</c> and <c>nbf</c> with <see cref="LifetimeRule"/> when it has them, and last the
-    /// record of used proofs. The first failure ends the step, so a refused proof is never recorded. The proof is also
-    /// refused when <see cref="CryptoProviderFactory.Default"/> was changed after the app started.
+    /// proof, the proof itself with the DPoP package, that its <c>jwk</c> is only a public key, the path that it names with
+    /// <see cref="CallerAddress"/>, its age with <see cref="ProofAge"/>, its <c>exp</c> and <c>nbf</c> with
+    /// <see cref="LifetimeRule"/> when it has them, and last the record of used proofs. The first failure ends the step, so
+    /// a refused proof is never recorded. The proof is also refused when <see cref="CryptoProviderFactory.Default"/> was
+    /// changed after the app started.
     /// </summary>
     /// <param name="request">The request, with its method, address and <c>DPoP</c> headers.</param>
     /// <param name="token">The accepted token, exactly as the request had it.</param>
@@ -153,6 +159,13 @@ internal sealed class DPoPProofStep
                 || error.FailureType == DpopValidationFailureType.CnfJktMissing
                     ? RefuseToken("The token names another key than the DPoP proof.")
                     : RefuseProof($"The DPoP proof is wrong: {error.FailureType.Name}.");
+        }
+
+        // A proof holds only the public part of its key.
+        if (!StrictJson.TryReadMember(form.Header, "jwk", JsonValueKind.Object, out JsonElement jwk)
+            || jwk.EnumerateObject().Any(member => s_privateMembers.Contains(member.Name)))
+        {
+            return RefuseProof("The DPoP proof's jwk is not only a public key.");
         }
 
         // The form check has read the same claims, and the package accepts a proof only with an iat and a jti.

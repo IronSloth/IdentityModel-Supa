@@ -186,7 +186,7 @@ Describe 'The files of a release' {
         @{ Name = 'refused when another run published one of them while this one waited'; Problem = 'already has ValhallaTech.Security.IdentityModel 1.0.0 from before this run'
             Change = {
                 $answers['IdentityModel/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'
-                $answers['runs/11/jobs?filter=all'] ='{"jobs":[{"name":"gates","runner_id":5,"started_at":"2027-01-01T10:30:00Z"},{"name":"publish","runner_id":0,"started_at":"2027-01-01T10:00:00Z"}]}'
+                $answers['runs/11/jobs?filter=all'] = '{"jobs":[{"name":"gates","runner_id":5,"started_at":"2027-01-01T10:30:00Z"},{"name":"publish","runner_id":0,"started_at":"2027-01-01T10:00:00Z"}]}'
             }
         }
         @{ Name = 'refused when GitHub lists one of them and the feed does not give it'; Problem = 'but the feed does not give it'
@@ -223,7 +223,7 @@ Describe 'The files of a release' {
             "contents/.github?ref=$newer" = '[{"name":"workflows","sha":"1111"}]'
             "commits/$sha/statuses"       = ConvertTo-Status -State 'success' -Hour '10'
             # The job publish ran twice, and the first time counts.
-            'runs/11/jobs?filter=all'     ='{"jobs":[{"name":"publish","runner_id":5,"started_at":"2027-01-01T11:00:00Z"},' +
+            'runs/11/jobs?filter=all'     = '{"jobs":[{"name":"publish","runner_id":5,"started_at":"2027-01-01T11:00:00Z"},' +
             '{"name":"publish","runner_id":5,"started_at":"2027-01-01T10:10:00Z"},{"name":"gates","runner_id":5,"started_at":"2027-01-01T08:00:00Z"}]}'
         }
         $package = @{ Need = '[1.0.0]'; Commit = $sha; PublishedCode = 'code'; Feed = 'does not have 1.0.0 yet'; Hidden = $false }

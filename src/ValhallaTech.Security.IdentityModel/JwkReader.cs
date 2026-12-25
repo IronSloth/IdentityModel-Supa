@@ -114,10 +114,18 @@ internal static class JwkReader
 
     /// <summary>
     /// Reads one entry of a published set, or gives null when it cannot be read. A <see cref="JsonWebKey"/> does not tell
-    /// empty <c>key_ops</c> from missing ones, so an entry with empty ones, which allow nothing, gives null here.
+    /// empty <c>key_ops</c> from missing ones, so an entry with empty ones, which allow nothing, gives null here. It also
+    /// reads names without regard to letter case, so an entry gives null when two names differ only in that.
     /// </summary>
+    /// <param name="entry">The entry. It is an object, because it has a key ID.</param>
     private static JsonWebKey? TryReadEntry(JsonElement entry)
     {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!entry.EnumerateObject().All(member => names.Add(member.Name)))
+        {
+            return null;
+        }
+
         try
         {
             var jwk = new JsonWebKey(entry.GetRawText());
