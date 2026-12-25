@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -59,6 +61,35 @@ public class ExtendedPasswordSetupTests
 
         GetPasswordOptions(app).RequiredLength.Should().Be(20);
         result.Errors.Select(error => error.Code).Should().Contain(["PasswordTooShort", TooManyRepeats]);
+    }
+
+    /// <summary>Limits that the step reads from configuration apply next to a section that is bound after it.</summary>
+    [Fact]
+    public async Task Should_ApplyTheLimitsFromConfiguration_When_AppBindsASectionWithoutThemAfterTheStep()
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PasswordLimits:MaxLength"] = "64",
+                ["PasswordLimits:MaxConsecutiveChars"] = "3",
+                ["Identity:Password:RequiredLength"] = "12",
+            })
+            .Build();
+
+        await using WebApplication app = await StartAsync(builder =>
+        {
+            builder.AddExtendedPasswordRules(options =>
+            {
+                options.MaxLength = configuration.GetValue<int?>("PasswordLimits:MaxLength");
+                options.MaxConsecutiveChars = configuration.GetValue<int?>("PasswordLimits:MaxConsecutiveChars");
+            });
+            builder.Services.Configure<IdentityOptions>(configuration.GetSection("Identity"));
+        });
+
+        ExtendedPasswordOptions password = GetPasswordOptions(app).Should().BeOfType<ExtendedPasswordOptions>().Which;
+        password.MaxLength.Should().Be(64);
+        password.MaxConsecutiveChars.Should().Be(3);
+        password.RequiredLength.Should().Be(12);
     }
 
     /// <summary>The startup check covers a setting that the app changes after the step.</summary>

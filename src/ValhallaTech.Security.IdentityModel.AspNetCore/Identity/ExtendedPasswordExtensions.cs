@@ -39,10 +39,18 @@ public static class ExtendedPasswordExtensions
     /// would then appear twice.
     /// </para>
     /// <para>
-    /// A configuration section that is bound to <see cref="IdentityOptions"/> before this call cannot set
-    /// <see cref="ExtendedPasswordOptions.MaxLength"/> or <see cref="ExtendedPasswordOptions.MaxConsecutiveChars"/>. Set
-    /// them in this call, or bind the section after it.
+    /// Set <see cref="ExtendedPasswordOptions.MaxLength"/> and
+    /// <see cref="ExtendedPasswordOptions.MaxConsecutiveChars"/> only in this call. Do not rely on a configuration
+    /// section that is bound to <see cref="IdentityOptions"/> for these two, before or after this call. No error appears
+    /// when they are not set. To take a limit from configuration, read the value inside <paramref name="configure"/>:
     /// </para>
+    /// <code><![CDATA[
+    /// builder.AddExtendedPasswordRules(options =>
+    /// {
+    ///     options.MaxLength = configuration.GetValue<int?>("PasswordLimits:MaxLength");
+    ///     options.MaxConsecutiveChars = configuration.GetValue<int?>("PasswordLimits:MaxConsecutiveChars");
+    /// });
+    /// ]]></code>
     /// </remarks>
     /// <param name="builder">The app's Identity setup. Cannot be null.</param>
     /// <param name="configure">
