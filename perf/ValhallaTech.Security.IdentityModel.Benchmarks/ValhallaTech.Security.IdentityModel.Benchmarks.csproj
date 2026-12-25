@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
+    <ProjectReference Include="../../src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Microsoft.IdentityModel opens the library's encrypted tokens only with this switch. The library does not need it. -->
+    <RuntimeHostConfigurationOption Include="Switch.Microsoft.IdentityModel.UseRfcDefinitionOfEpkAndKid" Value="true" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/perf/">
+    <Project Path="perf/ValhallaTech.Security.IdentityModel.Benchmarks/ValhallaTech.Security.IdentityModel.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
     <Project Path="src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
