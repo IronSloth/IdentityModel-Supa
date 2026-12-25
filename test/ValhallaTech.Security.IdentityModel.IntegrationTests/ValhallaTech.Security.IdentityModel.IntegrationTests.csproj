@@ -8,6 +8,8 @@
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="coverlet.MTP" />
+    <!-- Only for AC-46: another sender of DPoP proofs. No package of the library may use it. -->
+    <PackageReference Include="Duende.AccessTokenManagement" />
     <!-- Only for AC-16, which tries to change JwtBearerOptions. No package of the library may use it. -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
