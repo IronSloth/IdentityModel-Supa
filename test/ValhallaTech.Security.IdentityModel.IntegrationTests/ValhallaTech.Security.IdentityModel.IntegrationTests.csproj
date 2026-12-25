@@ -8,7 +8,12 @@
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="coverlet.MTP" />
+    <!-- Only for AC-16, which tries to change JwtBearerOptions. No package of the library may use it. -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <!-- JwtBearer asks for an older version. All Microsoft.IdentityModel packages must have the same one. -->
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
     <PackageReference Include="Moq" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
@@ -29,6 +34,11 @@
   <PropertyGroup>
     <InteropDirectory>$(MSBuildThisFileDirectory)../interop/</InteropDirectory>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Tells the tests where the Node helper is. -->
+    <AssemblyMetadata Include="InteropDirectory" Value="$([System.IO.Path]::GetFullPath('$(InteropDirectory)'))" />
+  </ItemGroup>
 
   <!-- Installs the packages of the Node helper. npm writes the output file last, so a failed install runs again. -->
   <Target Name="InstallInteropPackages"
