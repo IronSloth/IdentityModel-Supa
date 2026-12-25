@@ -13,7 +13,7 @@ public class ProofRecordDateChangeTests
     /// <summary>How long after the first use of a dropped proof the record gives no answer.</summary>
     private static readonly TimeSpan s_noAnswerFor = TimeSpan.FromSeconds(150);
 
-    private static readonly TimeSpan s_moment= TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan s_moment = TimeSpan.FromMilliseconds(1);
 
     private readonly StillClock _clock = new();
     private readonly DateTimeOffset _start;

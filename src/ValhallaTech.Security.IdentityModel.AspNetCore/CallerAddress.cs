@@ -43,6 +43,24 @@ internal static class CallerAddress
     }
 
     /// <summary>
+    /// Says whether a proof names the path of the request. The server decodes the path that was sent and picks the endpoint
+    /// with the result, so both paths are decoded in that way and must then be equal. Dot segments must be in both or in none.
+    /// </summary>
+    /// <param name="address">The address that <see cref="Read"/> gave.</param>
+    /// <param name="named">
+    /// The address in the proof, or null when there is none. Its query and its fragment do not count (RFC 9449, section 4.3).
+    /// </param>
+    /// <returns>Whether the paths are equal. A text without a path that can be read gives false.</returns>
+    internal static bool HasPathOf(Uri address, string? named) =>
+        named is not null
+        && TakePath(address.OriginalString) is { } sentPath
+        && TakePath(named.Split('#', 2)[0]) is { } namedPath
+        && string.Equals(
+            PathString.FromUriComponent(sentPath).Value,
+            PathString.FromUriComponent(namedPath).Value,
+            StringComparison.Ordinal);
+
+    /// <summary>
     /// Reads the path as the caller sent it. When a proxy took a prefix off, and the app has it in
     /// <see cref="HttpRequest.PathBase"/>, the prefix is put back in front.
     /// </summary>
@@ -56,7 +74,7 @@ internal static class CallerAddress
             return Encode(known);
         }
 
-        string? sent = ReadSentPath(target);
+        string? sent = TakePath(target);
 
         return sent is null || !request.PathBase.HasValue
             ? sent
@@ -64,10 +82,10 @@ internal static class CallerAddress
     }
 
     /// <summary>
-    /// Takes the path out of the target of a request. RFC 9112 allows a path, a whole address, <c>*</c>, and a host with a
-    /// port. The last two have no path.
+    /// Takes the path out of the target of a request, or out of an address, as it is written there. For a target, RFC 9112
+    /// allows a path, a whole address, <c>*</c>, and a host with a port. The last two have no path.
     /// </summary>
-    private static string? ReadSentPath(string target)
+    private static string? TakePath(string target)
     {
         string path = target.Split('?', 2)[0];
         if (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase)

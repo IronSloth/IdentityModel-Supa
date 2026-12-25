@@ -26,7 +26,8 @@ public sealed class DPoPOptions
     /// <summary>
     /// Gives the record that all copies of the API share. It is called once, when the app starts, with the app's services,
     /// and it must not return null. Null, the default, means that there is no shared record. The clocks of the copies must be
-    /// within 60 seconds of each other.
+    /// within 60 seconds of each other. With a shared record and with <see cref="RunsAsOneCopy"/>, the API needs a clock that
+    /// is kept right, for example with NTP, because the time decides how long a proof counts and how long it is remembered.
     /// </summary>
     public Func<IServiceProvider, IDPoPProofRecord>? SharedProofRecord { get; set; }
 

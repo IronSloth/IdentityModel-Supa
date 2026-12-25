@@ -101,10 +101,10 @@ internal sealed class DPoPProofStep
 
     /// <summary>
     /// Checks in this order: the token's <c>cnf.jkt</c>, that there is exactly one <c>DPoP</c> header, the form of the
-    /// proof, the proof itself with the DPoP package, its age with <see cref="ProofAge"/>, its <c>exp</c> and
-    /// <c>nbf</c> with <see cref="LifetimeRule"/> when it has them, and last the record of used proofs. The first
-    /// failure ends the step, so a refused proof is never recorded. The proof is also refused when
-    /// <see cref="CryptoProviderFactory.Default"/> was changed after the app started.
+    /// proof, the proof itself with the DPoP package, the path that it names with <see cref="CallerAddress"/>, its age with
+    /// <see cref="ProofAge"/>, its <c>exp</c> and <c>nbf</c> with <see cref="LifetimeRule"/> when it has them, and last the
+    /// record of used proofs. The first failure ends the step, so a refused proof is never recorded. The proof is also
+    /// refused when <see cref="CryptoProviderFactory.Default"/> was changed after the app started.
     /// </summary>
     /// <param name="request">The request, with its method, address and <c>DPoP</c> headers.</param>
     /// <param name="token">The accepted token, exactly as the request had it.</param>
@@ -157,6 +157,12 @@ internal sealed class DPoPProofStep
 
         // The form check has read the same claims, and the package accepts a proof only with an iat and a jti.
         StrictJson.TryReadObject(Base64Url.DecodeFromChars(form.Parts[1]), out JsonElement claims);
+
+        // The package compares the addresses as Uri reads them. The path must also be the one that the server reads.
+        if (!CallerAddress.HasPathOf(address, StrictJson.ReadText(claims, "htu")))
+        {
+            return RefuseProof("The DPoP proof's htu does not have the path that the server reads in the request.");
+        }
 
         // The package rounds a time with a fraction, so its limits do not hold for one.
         if (!claims.GetProperty("iat").TryGetInt64(out long issuedAt))
