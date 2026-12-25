@@ -237,6 +237,26 @@ public class ExtendedPasswordSetupTests
             result => result.Errors.Should().ContainSingle(error => error.Code == TooManyRepeats));
     }
 
+    /// <summary>One user type has no limits when its user manager holds settings of its own without them.</summary>
+    [Fact]
+    public async Task Should_LimitOnlyTheOtherUserType_When_AUserManagerHoldsItsOwnSettings()
+    {
+        await using WebApplication app = await StartAsync(builder =>
+        {
+            builder.AddExtendedPasswordRules(SetRules);
+            AddUserType<SecondUser>(builder.Services);
+        });
+        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
+        UserManager<SecondUser> manager = scope.ServiceProvider.GetRequiredService<UserManager<SecondUser>>();
+        manager.Options = new IdentityOptions { Password = new ExtendedPasswordOptions() };
+
+        IdentityResult withoutLimits = await manager.CreateAsync(new SecondUser(), "aaaa");
+        IdentityResult withLimits = await CreateUserAsync(app, "aaaa");
+
+        withoutLimits.Errors.Select(error => error.Code).Should().Contain("PasswordTooShort").And.NotContain(TooManyRepeats);
+        withLimits.Errors.Select(error => error.Code).Should().Contain(TooManyRepeats);
+    }
+
     /// <summary>The app does not start when its settings are of a class that the step cannot extend.</summary>
     [Fact]
     public async Task Should_NotStart_When_AppHasItsOwnSettingsClass()

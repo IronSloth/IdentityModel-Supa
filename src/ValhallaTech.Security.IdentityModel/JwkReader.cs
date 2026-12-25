@@ -59,8 +59,8 @@ internal static class JwkReader
     }
 
     /// <summary>
-    /// Reads the keys that the app gave for an issuer. One key that does not count, holds a private part, has no ID or
-    /// repeats an ID makes the whole read fail.
+    /// Reads the keys that the app gave for an issuer. One key that is null, does not count, holds a private part, has no ID
+    /// or repeats an ID makes the whole read fail.
     /// </summary>
     /// <param name="jsonWebKeys">The keys that the app gave.</param>
     /// <param name="algorithms">
@@ -79,6 +79,12 @@ internal static class JwkReader
         var read = new Dictionary<string, IssuerKey>(StringComparer.Ordinal);
         foreach (JsonWebKey jwk in jsonWebKeys)
         {
+            if (jwk is null)
+            {
+                error = "It holds an entry that is null.";
+                return false;
+            }
+
             if (string.IsNullOrEmpty(jwk.Kid))
             {
                 error = "A key has no key ID (kid).";

@@ -64,6 +64,10 @@ public class ReadmeComparisonTests
         Row("a C# block without an ID", "```C#\nStop();\n```", NoId(5)),
         Row("a C# block on the line of a list item", "- ```csharp\n  Stop();\n  ```", NoId(5)),
         Row("a C# block in a pre element", "<pre lang=\"csharp\">\nStop();\n</pre>", NoId(5)),
+        Row(
+            "a pre tag that is split over two lines",
+            "<pre\n  lang=\"csharp\">\nStop();\n</pre>",
+            "R.md, line 5: a pre tag must be on one line."),
         Row("a block of csx", "```csx\nStop();\n```", NoId(5)),
         Row("a block of cake", "```cake\nStop();\n```", NoId(5)),
         Row("a C# block after a line with inline triple backticks", "```Stop()``` stops.\n```csharp\nStop();\n```", NoId(6)),

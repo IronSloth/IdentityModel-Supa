@@ -57,8 +57,9 @@ public class PlatformReportTests
         {
             byte[] data = [1, 2, 3];
             using var key = MLDsa.GenerateKey(algorithm);
+            key.VerifyData(data, key.SignData(data)).Should().BeTrue("a wrong answer of {0} is a fault", algorithm.Name);
 
-            return key.VerifyData(data, key.SignData(data));
+            return true;
         }
         catch (PlatformNotSupportedException)
         {

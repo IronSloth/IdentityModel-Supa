@@ -45,6 +45,10 @@ public class NewPasswordTagHelper : InputTagHelper
     /// <summary>
     /// Writes the input element, with the password rules for the browser.
     /// </summary>
+    /// <remarks>
+    /// The input always has the type "password", whatever type the page author writes. Attributes that this helper does not
+    /// set are passed through as the page author wrote them, as ASP.NET Core documents for its tag helpers.
+    /// </remarks>
     /// <param name="context">The tag as it is in the page. Cannot be null.</param>
     /// <param name="output">The element to write. Cannot be null.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>

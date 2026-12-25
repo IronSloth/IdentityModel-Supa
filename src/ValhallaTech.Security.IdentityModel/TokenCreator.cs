@@ -75,7 +75,8 @@ public sealed class TokenCreator
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
-    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made. It is also thrown
+    /// when the token would have more than 250,000 characters, because a <see cref="TokenValidator"/> refuses such a token.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
@@ -92,7 +93,7 @@ public sealed class TokenCreator
         string claims = EncodeJson(writer => WriteClaims(writer, token));
         (byte[] content, byte[] signature) = await _key.SignAsync(WriteContent, ct).ConfigureAwait(false);
 
-        return $"{Encoding.ASCII.GetString(content)}.{Base64Url.EncodeToString(signature)}";
+        return NotTooLong($"{Encoding.ASCII.GetString(content)}.{Base64Url.EncodeToString(signature)}");
 
         byte[] WriteContent(string algorithm, string keyId)
         {
@@ -111,7 +112,9 @@ public sealed class TokenCreator
     /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="recipient"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
-    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made. It is also thrown
+    /// when the encrypted token would have more than 250,000 characters, because a <see cref="TokenValidator"/> refuses such
+    /// a token. Encryption makes a token about a third longer.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
@@ -128,8 +131,16 @@ public sealed class TokenCreator
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(recipient);
 
-        return recipient.Encrypt(await CreateSignedAsync(token, ct).ConfigureAwait(false));
+        return NotTooLong(recipient.Encrypt(await CreateSignedAsync(token, ct).ConfigureAwait(false)));
     }
+
+    /// <summary>Gives a finished token back, unless every check would refuse it for its length.</summary>
+    private static string NotTooLong(string token) => token.Length <= TokenFormCheck.MaxTokenLength
+        ? token
+        : throw new ArgumentException(
+            $"The token has {token.Length} characters, and at most {TokenFormCheck.MaxTokenLength} are allowed. "
+            + "Give it fewer or shorter claims.",
+            nameof(token));
 
     private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)
     {

@@ -77,7 +77,11 @@ internal static partial class ReadmeCheck
         foreach (Block block in ReadBlocks(content))
         {
             string place = $"{readme}, line {block.Line}";
-            if (block.Id is null)
+            if (block is { Id: null, IsCSharp: false })
+            {
+                problems.Add($"{place}: a pre tag must be on one line.");
+            }
+            else if (block.Id is null)
             {
                 problems.Add($"{place}: a C# block has no example ID.");
             }
@@ -130,6 +134,11 @@ internal static partial class ReadmeCheck
             {
                 Match marker = Marker.Match(lines[i]);
                 waiting = marker.Success ? (marker.Groups["id"].Value, i + 1) : null;
+                if (SplitPreStart.IsMatch(lines[i]))
+                {
+                    blocks.Add(new Block(i + 1, Id: null, IsCSharp: false, string.Empty));
+                }
+
                 continue;
             }
 
@@ -229,10 +238,14 @@ internal static partial class ReadmeCheck
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PreStart { get; }
 
-    /// <summary>A C# block, or an example ID without one.</summary>
-    /// <param name="Line">The line number of the fence, or of the ID when no C# block follows.</param>
+    /// <summary>A <c>pre</c> tag that does not end on its line. Its language can be on the next one.</summary>
+    [GeneratedRegex("(?<!`)<pre\\b[^>]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SplitPreStart { get; }
+
+    /// <summary>A C# block, an example ID without one, or a <c>pre</c> tag that is split over lines.</summary>
+    /// <param name="Line">The line number of the fence or the tag, or of the ID when no C# block follows.</param>
     /// <param name="Id">The example ID before the block, or null when there is none.</param>
-    /// <param name="IsCSharp">Whether there is a C# block.</param>
+    /// <param name="IsCSharp">Whether there is a C# block. Without one and without an ID, it is a split tag.</param>
     /// <param name="Text">The code.</param>
     private sealed record Block(int Line, string? Id, bool IsCSharp, string Text);
 }

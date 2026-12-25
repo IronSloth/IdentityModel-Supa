@@ -37,8 +37,9 @@ public static class TokenAuthenticationExtensions
     /// <c>roles</c> are not read there. Use a policy with <c>RequireClaim("role", "…")</c> for those.
     /// </para>
     /// <para>
-    /// The sign-in ends at the token's <c>exp</c>. Times come from the <see cref="TimeProvider"/> in
-    /// <paramref name="services"/>, or from the system clock when there is none.
+    /// The sign-in ends at the token's <c>exp</c>. That is when ASP.NET Core can close an open connection. A new request is
+    /// accepted for up to 60 seconds after <c>exp</c>, to allow for clock differences. Times come from the
+    /// <see cref="TimeProvider"/> in <paramref name="services"/>, or from the system clock when there is none.
     /// </para>
     /// </remarks>
     /// <param name="services">The app's services. Must not be null.</param>
