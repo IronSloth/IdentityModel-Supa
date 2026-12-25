@@ -30,4 +30,8 @@ public sealed class TokenCheckResult
     /// read earlier still count.
     /// </summary>
     public bool IssuerUnavailable { get; internal init; }
+
+    /// <summary>Makes the result for a refused token.</summary>
+    /// <param name="error">Why, without any claim's value.</param>
+    internal static TokenCheckResult Refused(string error) => new() { Error = error };
 }

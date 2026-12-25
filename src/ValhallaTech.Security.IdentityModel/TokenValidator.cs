@@ -1,6 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.IdentityModel.JsonWebTokens;
 
 namespace ValhallaTech.Security.IdentityModel;
 
@@ -10,8 +15,7 @@ namespace ValhallaTech.Security.IdentityModel;
 /// </summary>
 public sealed class TokenValidator
 {
-    /// <summary>The answer for every token. Checking is not built yet.</summary>
-    private readonly TokenCheckResult _refused = new() { Error = string.Empty };
+    private readonly Dictionary<string, TrustedIssuer> _issuers = new(StringComparer.Ordinal);
 
     /// <summary>Checks the settings and copies them, so a later change to them has no effect.</summary>
     /// <param name="options">The settings. Must not be null.</param>
@@ -24,6 +28,28 @@ public sealed class TokenValidator
     /// </exception>
     public TokenValidator(TokenValidatorOptions options, TimeProvider? timeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        string issuer = Required(options.Issuer, nameof(options.Issuer));
+        string audience = Required(options.Audience, nameof(options.Audience));
+
+        // The client lives as long as this validator, and the app's own handler stays the app's to dispose.
+        var client = new HttpClient(
+            options.BackchannelHttpHandler ?? new SocketsHttpHandler { AllowAutoRedirect = false },
+            disposeHandler: false)
+        {
+            MaxResponseContentBufferSize = PublishedKeySet.MaxAnswerLength,
+        };
+
+        IEnumerable<IssuerSettings> issuers = options.OutsideProviders
+            .Select(IssuerSettings.OfOutsideProvider)
+            .Prepend(IssuerSettings.OfMainIssuer(issuer, options));
+        foreach (IssuerSettings settings in issuers)
+        {
+            if (!_issuers.TryAdd(settings.Issuer, settings.Build(audience, client, timeProvider ?? TimeProvider.System)))
+            {
+                throw new ArgumentException($"The issuer '{settings.Issuer}' is named twice.", nameof(options));
+            }
+        }
     }
 
     /// <summary>
@@ -35,6 +61,45 @@ public sealed class TokenValidator
     /// <returns>The result. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
-    public Task<TokenCheckResult> CheckAsync(string token, CancellationToken ct = default) =>
-        Task.FromResult(_refused);
+    public async Task<TokenCheckResult> CheckAsync(string token, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ct.ThrowIfCancellationRequested();
+
+        if (!TokenFormCheck.TryRead(token, out TokenForm? form, out string? error))
+        {
+            return TokenCheckResult.Refused(error);
+        }
+
+        if (form.Parts.Count == 5)
+        {
+            return TokenCheckResult.Refused("The token could not be decrypted.");
+        }
+
+        if (!TryParse(token, out JsonWebToken? jwt))
+        {
+            return TokenCheckResult.Refused("The token's header or claims cannot be read.");
+        }
+
+        return _issuers.TryGetValue(jwt.Issuer, out TrustedIssuer? issuer)
+            ? await issuer.CheckAsync(jwt, ct).ConfigureAwait(false)
+            : TokenCheckResult.Refused("The token's issuer is not trusted.");
+    }
+
+    private static bool TryParse(string token, [NotNullWhen(true)] out JsonWebToken? jwt)
+    {
+        try
+        {
+            jwt = new JsonWebToken(token);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            jwt = null;
+            return false;
+        }
+    }
+
+    private static string Required(string? value, string setting) =>
+        string.IsNullOrWhiteSpace(value) ? throw new ArgumentException($"{setting} is required.") : value;
 }

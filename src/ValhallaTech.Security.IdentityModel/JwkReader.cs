@@ -1,6 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.IdentityModel.Tokens;
 
 namespace ValhallaTech.Security.IdentityModel;
@@ -30,7 +35,27 @@ internal static class JwkReader
         out IReadOnlyDictionary<string, IssuerKey> keys)
     {
         keys = ReadOnlyDictionary<string, IssuerKey>.Empty;
-        return false;
+        if (!StrictJson.TryReadObject(Encoding.UTF8.GetBytes(keySet), out JsonElement json)
+            || !json.TryGetProperty("keys", out JsonElement entries)
+            || entries.ValueKind is not JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        var read = new Dictionary<string, IssuerKey>(StringComparer.Ordinal);
+        foreach (IGrouping<string, JsonElement> sameId in entries.EnumerateArray().GroupBy(ReadKeyId, StringComparer.Ordinal))
+        {
+            if (sameId.Key.Length > 0
+                && sameId.Count() == 1
+                && TryReadEntry(sameId.First()) is JsonWebKey jwk
+                && TryRead(sameId.Key, jwk, algorithms, out IssuerKey? key, out _))
+            {
+                read.Add(key.KeyId, key);
+            }
+        }
+
+        keys = read;
+        return true;
     }
 
     /// <summary>
@@ -51,7 +76,123 @@ internal static class JwkReader
         [NotNullWhen(false)] out string? error)
     {
         keys = ReadOnlyDictionary<string, IssuerKey>.Empty;
-        error = string.Empty;
+        var read = new Dictionary<string, IssuerKey>(StringComparer.Ordinal);
+        foreach (JsonWebKey jwk in jsonWebKeys)
+        {
+            if (string.IsNullOrEmpty(jwk.Kid))
+            {
+                error = "A key has no key ID (kid).";
+                return false;
+            }
+
+            if (!TryRead(jwk.Kid, jwk, algorithms, out IssuerKey? key, out string? problem))
+            {
+                error = $"The key '{jwk.Kid}' cannot check tokens of this issuer: {problem}.";
+                return false;
+            }
+
+            if (!read.TryAdd(key.KeyId, key))
+            {
+                error = $"Two keys have the key ID '{key.KeyId}'.";
+                return false;
+            }
+        }
+
+        keys = read;
+        error = null;
+        return true;
+    }
+
+    /// <summary>Gives the entry's key ID, or empty text when it has none that is text.</summary>
+    private static string ReadKeyId(JsonElement entry)
+    {
+        if (entry.ValueKind is not JsonValueKind.Object
+            || !entry.TryGetProperty("kid", out JsonElement keyId)
+            || keyId.ValueKind is not JsonValueKind.String)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return keyId.GetString() ?? string.Empty;
+        }
+        catch (InvalidOperationException)
+        {
+            // Half of a surrogate pair is not text.
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Reads one entry of a published set, or gives null when it cannot be read. A <see cref="JsonWebKey"/> does not tell
+    /// empty <c>key_ops</c> from missing ones, so an entry with empty ones, which allow nothing, gives null here.
+    /// </summary>
+    private static JsonWebKey? TryReadEntry(JsonElement entry)
+    {
+        try
+        {
+            var jwk = new JsonWebKey(entry.GetRawText());
+            return jwk.KeyOps.Count == 0 && entry.TryGetProperty("key_ops", out _) ? null : jwk;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryRead(
+        string keyId,
+        JsonWebKey jwk,
+        IReadOnlySet<string> algorithms,
+        [NotNullWhen(true)] out IssuerKey? key,
+        [NotNullWhen(false)] out string? problem)
+    {
+        key = null;
+        string? algorithm = jwk.Kty == JsonWebAlgorithmsKeyTypes.RSA
+            ? algorithms.FirstOrDefault(OutsideProvider.IsAllowed)
+            : JwkParts.HouseAlgorithmOf(jwk);
+
+        if (algorithm is null || !algorithms.Contains(algorithm) || (jwk.Alg ?? algorithm) != algorithm)
+        {
+            problem = "its kind and its alg do not fit an algorithm that this issuer may use";
+        }
+        else if (JwkParts.HasPrivatePart(jwk))
+        {
+            problem = "it holds a private part";
+        }
+        else if (!JwkParts.IsFor(jwk, "verify"))
+        {
+            problem = "its use or its key_ops do not allow checking signatures";
+        }
+        else
+        {
+            try
+            {
+                key = new IssuerKey(keyId, algorithm, Import(jwk, algorithm));
+                key.Key.KeyId = keyId;
+                key.Key.CryptoProviderFactory = LibraryCrypto.s_factory;
+                problem = null;
+                return true;
+            }
+            catch (CryptographicException e)
+            {
+                problem = $"its parts do not make a key that is allowed here ({e.Message.TrimEnd('.')})";
+            }
+        }
+
         return false;
+    }
+
+    private static AsymmetricSecurityKey Import(JsonWebKey jwk, string algorithm)
+    {
+        if (jwk.Kty == JsonWebAlgorithmsKeyTypes.RSA)
+        {
+            return new RsaSecurityKey(JwkParts.ImportPublicRsa(jwk));
+        }
+
+        return MLDsaAlgorithms.WithName(algorithm) is MLDsaAlgorithm mlDsa
+            ? new MlDsaSecurityKey(JwkParts.ImportPublicMLDsa(jwk, mlDsa))
+            : new ECDsaSecurityKey(JwkParts.ImportEC(jwk, withPrivatePart: false));
     }
 }

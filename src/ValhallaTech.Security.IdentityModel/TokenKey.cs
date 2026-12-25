@@ -18,6 +18,9 @@ public abstract class TokenKey : IDisposable
     /// <summary>The one algorithm that this key counts for, such as <c>ES384</c>. Never null.</summary>
     public abstract string Algorithm { get; }
 
+    /// <summary>The key ID, written as <c>kid</c>. Never empty.</summary>
+    internal abstract string KeyId { get; }
+
     /// <summary>
     /// Writes the public parts of keys as a JSON Web Key Set, ready to publish. The set never holds private material.
     /// </summary>
@@ -28,8 +31,25 @@ public abstract class TokenKey : IDisposable
     /// <returns>The JSON text of the key set, with one entry for each key. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="keys"/> is null.</exception>
     /// <exception cref="ArgumentException">A key is null, or two keys have the same key ID. The message names the ID.</exception>
-    public static ValueTask<string> ExportPublicKeySetAsync(IEnumerable<TokenKey> keys, CancellationToken ct = default) =>
-        ValueTask.FromResult("""{"keys":[]}""");
+    public static async ValueTask<string> ExportPublicKeySetAsync(IEnumerable<TokenKey> keys, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        var jwks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (TokenKey key in keys)
+        {
+            if (key is null)
+            {
+                throw new ArgumentException("A key is null.", nameof(keys));
+            }
+
+            if (!jwks.TryAdd(key.KeyId, await key.ExportPublicJwkAsync(ct).ConfigureAwait(false)))
+            {
+                throw new ArgumentException($"Two keys have the key ID '{key.KeyId}'.", nameof(keys));
+            }
+        }
+
+        return $$"""{"keys":[{{string.Join(',', jwks.Values)}}]}""";
+    }
 
     /// <summary>
     /// Writes the public key as a JSON Web Key, with its key ID (<c>kid</c>) and its algorithm (<c>alg</c>). The result

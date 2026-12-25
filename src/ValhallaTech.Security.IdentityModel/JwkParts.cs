@@ -1,0 +1,98 @@
+using System;
+using System.Buffers.Text;
+using System.Numerics;
+using System.Security.Cryptography;
+using Microsoft.IdentityModel.Tokens;
+
+namespace ValhallaTech.Security.IdentityModel;
+
+/// <summary>
+/// Reads the parts of a JSON Web Key. When the parts do not make a key, every import here throws a
+/// <see cref="CryptographicException"/>, on every platform.
+/// </summary>
+internal static class JwkParts
+{
+    private const int MinRsaBits = 3072;
+
+    /// <summary>
+    /// Gives the one house algorithm of the key's kind, or null when it has none. An EC key gets it from its curve. An
+    /// ML-DSA key must name it, because RFC 9964 requires <c>alg</c> there.
+    /// </summary>
+    internal static string? HouseAlgorithmOf(JsonWebKey jwk) => jwk.Kty switch
+    {
+        JsonWebAlgorithmsKeyTypes.EllipticCurve => EcAlgorithm.OnCurve(jwk.Crv)?.Name,
+        JsonWebAlgorithmsKeyTypes.Akp => MLDsaAlgorithms.WithName(jwk.Alg)?.Name,
+        _ => null,
+    };
+
+    /// <summary>Whether the key holds any member that only a private or symmetric key has.</summary>
+    internal static bool HasPrivatePart(JsonWebKey jwk) =>
+        (jwk.D ?? jwk.P ?? jwk.Q ?? jwk.DP ?? jwk.DQ ?? jwk.QI ?? jwk.K ?? jwk.Priv) is not null || jwk.Oth.Count > 0;
+
+    /// <summary>Whether the key's <c>use</c> and <c>key_ops</c>, when present, allow <c>sign</c> or <c>verify</c>.</summary>
+    internal static bool IsFor(JsonWebKey jwk, string operation) =>
+        jwk.Use is null or JsonWebKeyUseNames.Sig && (jwk.KeyOps.Count == 0 || jwk.KeyOps.Contains(operation));
+
+    /// <summary>Reads the public part of a P-384 or P-521 key, and its private part when that is asked for.</summary>
+    internal static ECDsa ImportEC(JsonWebKey jwk, bool withPrivatePart) => Import(() =>
+    {
+        EcAlgorithm algorithm = EcAlgorithm.OnCurve(jwk.Crv) ?? throw new CryptographicException("The curve is unknown.");
+        var parameters = new ECParameters
+        {
+            Curve = algorithm.Curve,
+            Q = { X = Decode(jwk.X), Y = Decode(jwk.Y) },
+            D = withPrivatePart ? Decode(jwk.D) : null,
+        };
+
+        return parameters.Q.X.Length == algorithm.CoordinateLength
+            ? ECDsa.Create(parameters)
+            : throw new CryptographicException("The coordinates have the wrong length.");
+    });
+
+    /// <summary>Reads the public part of an RSA key of 3072 bits or more.</summary>
+    internal static RSA ImportPublicRsa(JsonWebKey jwk) => Import(() =>
+    {
+        byte[] modulus = Decode(jwk.N);
+
+        return modulus is [not 0, ..]
+            && new BigInteger(modulus, isUnsigned: true, isBigEndian: true).GetBitLength() >= MinRsaBits
+                ? RSA.Create(new RSAParameters { Modulus = modulus, Exponent = Decode(jwk.E) })
+                : throw new CryptographicException("The key is too short.");
+    });
+
+    /// <summary>Reads the public part of an ML-DSA key.</summary>
+    internal static MLDsa ImportPublicMLDsa(JsonWebKey jwk, MLDsaAlgorithm algorithm) =>
+        Import(() => MLDsa.ImportMLDsaPublicKey(algorithm, Decode(jwk.Pub)));
+
+    /// <summary>Reads an ML-DSA key from its seed. Its public part must belong to that seed.</summary>
+    internal static MLDsa ImportPrivateMLDsa(JsonWebKey jwk, MLDsaAlgorithm algorithm) => Import(() =>
+    {
+        var key = MLDsa.ImportMLDsaPrivateSeed(algorithm, Decode(jwk.Priv));
+        if (key.ExportMLDsaPublicKey().AsSpan().SequenceEqual(Decode(jwk.Pub)))
+        {
+            return key;
+        }
+
+        key.Dispose();
+        throw new CryptographicException("The public part does not belong to the private part.");
+    });
+
+    /// <summary>Encodes a part of a key as base64url. Null gives empty text.</summary>
+    internal static string Encode(byte[]? part) => Base64Url.EncodeToString(part);
+
+    /// <summary>Decodes a part of a key. A missing part gives no bytes, which no import accepts.</summary>
+    private static byte[] Decode(string? part) => Base64Url.DecodeFromChars(part);
+
+    private static TKey Import<TKey>(Func<TKey> import)
+    {
+        try
+        {
+            return import();
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or PlatformNotSupportedException)
+        {
+            // Windows gives a PlatformNotSupportedException for a point that is not on the curve.
+            throw new CryptographicException("The parts do not make a key.", e);
+        }
+    }
+}

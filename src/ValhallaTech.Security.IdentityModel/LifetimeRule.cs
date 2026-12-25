@@ -18,5 +18,15 @@ internal static class LifetimeRule
     /// <returns>
     /// Whether the token is current. Never true when <paramref name="notBefore"/> is later than <paramref name="expires"/>.
     /// </returns>
-    internal static bool IsCurrent(DateTime? notBefore, DateTime? expires, DateTimeOffset now) => false;
+    internal static bool IsCurrent(DateTime? notBefore, DateTime? expires, DateTimeOffset now)
+    {
+        if (expires is not DateTime end || notBefore > end)
+        {
+            return false;
+        }
+
+        // Only differences are compared, because a sum could pass the first or the last possible time.
+        return now.UtcDateTime - end < s_allowedClockDifference
+            && (notBefore is not DateTime start || start - now.UtcDateTime <= s_allowedClockDifference);
+    }
 }

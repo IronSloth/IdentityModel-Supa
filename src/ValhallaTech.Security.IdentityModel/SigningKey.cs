@@ -1,5 +1,7 @@
 using System;
 using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.IdentityModel.Tokens;
 
 namespace ValhallaTech.Security.IdentityModel;
@@ -23,7 +25,19 @@ public abstract class SigningKey : TokenKey
     /// <exception cref="PlatformNotSupportedException">
     /// <paramref name="algorithm"/> needs ML-DSA, and the platform does not support it.
     /// </exception>
-    public static SigningKey Generate(string algorithm = SigningAlgorithms.ES384) => new LocalSigningKey();
+    public static SigningKey Generate(string algorithm = SigningAlgorithms.ES384)
+    {
+        ArgumentNullException.ThrowIfNull(algorithm);
+        if (EcAlgorithm.WithName(algorithm) is EcAlgorithm ec)
+        {
+            return Own(ECDsa.Create(ec.Curve), algorithm, keyId: null);
+        }
+
+        MLDsaAlgorithm mlDsa = MLDsaAlgorithms.WithName(algorithm)
+            ?? throw new ArgumentException($"'{algorithm}' is not a house algorithm.", nameof(algorithm));
+        MLDsaAlgorithms.ThrowIfNotSupported(algorithm, MLDsa.IsSupported);
+        return Own(MLDsa.GenerateKey(mlDsa), algorithm, keyId: null);
+    }
 
     /// <summary>Uses an ECDSA key that the app already has.</summary>
     /// <param name="key">A P-384 or P-521 key with its private part. Must not be null. It stays the app's to dispose.</param>
@@ -38,8 +52,22 @@ public abstract class SigningKey : TokenKey
     /// The algorithm is not a house algorithm or does not match the key's curve, the key has no private part, or the key
     /// ID is empty. The message names the value.
     /// </exception>
-    public static SigningKey FromECDsa(ECDsa key, string algorithm = SigningAlgorithms.ES384, string? keyId = null) =>
-        new LocalSigningKey();
+    public static SigningKey FromECDsa(ECDsa key, string algorithm = SigningAlgorithms.ES384, string? keyId = null)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(algorithm);
+        EcAlgorithm ec = EcAlgorithm.WithName(algorithm)
+            ?? throw new ArgumentException($"'{algorithm}' is not a house algorithm for an ECDSA key.", nameof(algorithm));
+
+        // Another curve can have the same size, so the curve's own identifier decides.
+        ECCurve curve = key.ExportParameters(includePrivateParameters: false).Curve;
+        if (!curve.IsNamed || curve.Oid.Value != ec.Curve.Oid.Value)
+        {
+            throw new ArgumentException($"{algorithm} needs a key on {ec.CurveName}.", nameof(key));
+        }
+
+        return new LocalSigningKey(new ECDsaSecurityKey(key), algorithm, keyId, ownedKey: null);
+    }
 
     /// <summary>Uses an ML-DSA key that the app already has. The key itself decides the algorithm.</summary>
     /// <param name="key">
@@ -51,13 +79,20 @@ public abstract class SigningKey : TokenKey
     /// <exception cref="ArgumentException">
     /// The key has another parameter set, which the message names, or it has no private part, or the key ID is empty.
     /// </exception>
-    public static SigningKey FromMLDsa(MLDsa key, string? keyId = null) => new LocalSigningKey();
+    public static SigningKey FromMLDsa(MLDsa key, string? keyId = null)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        string algorithm = MLDsaAlgorithms.WithName(key.Algorithm.Name)?.Name
+            ?? throw new ArgumentException($"'{key.Algorithm.Name}' is not a house algorithm.", nameof(key));
+
+        return new LocalSigningKey(new MlDsaSecurityKey(key), algorithm, keyId, ownedKey: null);
+    }
 
     /// <summary>Reads a private signing key from a JSON Web Key.</summary>
     /// <param name="key">
-    /// A P-384, P-521, ML-DSA-65 or ML-DSA-87 key with its private part. Must not be null. Its <c>alg</c> must match its
-    /// kind, and its <c>use</c>, when present, must be <c>sig</c>. Without a <c>kid</c>, the key ID is the key's RFC 7638
-    /// thumbprint.
+    /// A P-384, P-521, ML-DSA-65 or ML-DSA-87 key with its private part. Must not be null. Its <c>alg</c> is required and
+    /// must match its kind. When present, its <c>use</c> must be <c>sig</c>, and its <c>key_ops</c> must hold
+    /// <c>sign</c>. Without a <c>kid</c>, the key ID is the key's RFC 7638 thumbprint.
     /// </param>
     /// <returns>The signing key. Dispose it when it is no longer needed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is null.</exception>
@@ -68,5 +103,48 @@ public abstract class SigningKey : TokenKey
     /// <exception cref="PlatformNotSupportedException">
     /// <paramref name="key"/> needs ML-DSA, and the platform does not support it.
     /// </exception>
-    public static SigningKey FromJsonWebKey(JsonWebKey key) => new LocalSigningKey();
+    public static SigningKey FromJsonWebKey(JsonWebKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        string? algorithm = JwkParts.HouseAlgorithmOf(key);
+        if (algorithm is null || key.Alg != algorithm)
+        {
+            throw NewKeyError(key, "its kind and its alg do not fit one house algorithm");
+        }
+
+        if (!JwkParts.IsFor(key, "sign"))
+        {
+            throw NewKeyError(key, $"its use '{key.Use}' or its key_ops do not allow signing");
+        }
+
+        try
+        {
+            if (MLDsaAlgorithms.WithName(algorithm) is MLDsaAlgorithm mlDsa)
+            {
+                MLDsaAlgorithms.ThrowIfNotSupported(algorithm, MLDsa.IsSupported);
+                return Own(JwkParts.ImportPrivateMLDsa(key, mlDsa), algorithm, key.Kid);
+            }
+
+            return Own(JwkParts.ImportEC(key, withPrivatePart: true), algorithm, key.Kid);
+        }
+        catch (CryptographicException e)
+        {
+            throw NewKeyError(key, "its parts do not make a key with a private part", e);
+        }
+    }
+
+    /// <summary>Signs data with the key's one algorithm.</summary>
+    /// <param name="data">The data to sign.</param>
+    /// <param name="ct">Cancels the work.</param>
+    /// <returns>The signature, as a signed token holds it.</returns>
+    internal abstract ValueTask<byte[]> SignAsync(byte[] data, CancellationToken ct);
+
+    private static LocalSigningKey Own(ECDsa key, string algorithm, string? keyId) =>
+        new(new ECDsaSecurityKey(key), algorithm, keyId, ownedKey: key);
+
+    private static LocalSigningKey Own(MLDsa key, string algorithm, string? keyId) =>
+        new(new MlDsaSecurityKey(key), algorithm, keyId, ownedKey: key);
+
+    private static ArgumentException NewKeyError(JsonWebKey key, string problem, Exception? cause = null) =>
+        new($"The key '{key.Kid}' with alg '{key.Alg}' cannot sign: {problem}.", nameof(key), cause);
 }

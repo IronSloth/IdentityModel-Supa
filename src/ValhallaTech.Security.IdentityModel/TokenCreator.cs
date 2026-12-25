@@ -1,4 +1,9 @@
 using System;
+using System.Buffers;
+using System.Buffers.Text;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,8 +14,15 @@ namespace ValhallaTech.Security.IdentityModel;
 /// </summary>
 public sealed class TokenCreator
 {
-    /// <summary>An empty header, no claims and no signature. Signing is not built yet.</summary>
-    private readonly string _emptyToken = "e30.e30.";
+    private static readonly TimeSpan s_defaultLifetime = TimeSpan.FromMinutes(10);
+    private static readonly long s_lastPossibleSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+    /// <summary>The text is encoded again and never shown in a web page, so only what JSON itself needs is escaped.</summary>
+    private static readonly JsonWriterOptions s_writerOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private readonly string _issuer;
+    private readonly SigningKey _key;
+    private readonly TimeProvider _clock;
 
     /// <summary>Checks the settings and copies them, so a later change to them has no effect.</summary>
     /// <param name="options">The settings. Must not be null.</param>
@@ -25,6 +37,35 @@ public sealed class TokenCreator
     /// </exception>
     public TokenCreator(TokenCreatorOptions options, TimeProvider? timeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.Issuer))
+        {
+            throw new ArgumentException($"{nameof(TokenCreatorOptions.Issuer)} is required.", nameof(options));
+        }
+
+        _issuer = options.Issuer;
+        _key = options.SigningKey
+            ?? throw new ArgumentException($"{nameof(TokenCreatorOptions.SigningKey)} is required.", nameof(options));
+        _clock = timeProvider ?? TimeProvider.System;
+
+        if (_key.Algorithm == SigningAlgorithms.ES512 && !options.AllowES512)
+        {
+            throw new ArgumentException(
+                $"A signing key for {_key.Algorithm} needs {nameof(TokenCreatorOptions.AllowES512)}.",
+                nameof(options));
+        }
+
+        if (MLDsaAlgorithms.WithName(_key.Algorithm) is not null)
+        {
+            if (!options.AllowMLDsa)
+            {
+                throw new ArgumentException(
+                    $"A signing key for {_key.Algorithm} needs {nameof(TokenCreatorOptions.AllowMLDsa)}.",
+                    nameof(options));
+            }
+
+            MLDsaAlgorithms.ThrowIfNotSupported(_key.Algorithm, options.MLDsaIsSupported);
+        }
     }
 
     /// <summary>Makes a signed token.</summary>
@@ -37,6 +78,104 @@ public sealed class TokenCreator
     /// token is made.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
-    public Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default) =>
-        Task.FromResult(_emptyToken);
+    public async Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ct.ThrowIfCancellationRequested();
+
+        string content = $"{EncodeJson(writer => WriteHeader(writer, token))}.{EncodeJson(writer => WriteClaims(writer, token))}";
+        byte[] signature = await _key.SignAsync(Encoding.ASCII.GetBytes(content), ct).ConfigureAwait(false);
+
+        return $"{content}.{Base64Url.EncodeToString(signature)}";
+    }
+
+    private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)
+    {
+        var json = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(json, s_writerOptions))
+        {
+            writer.WriteStartObject();
+            writeMembers(writer);
+            writer.WriteEndObject();
+        }
+
+        return Base64Url.EncodeToString(json.WrittenSpan);
+    }
+
+    private static void WriteClaim(Utf8JsonWriter writer, string name, object value)
+    {
+        if (name is "iss" or "aud" or "sub" or "iat" or "exp")
+        {
+            throw NewClaimError(name, "is not allowed here, because another setting or the clock decides it");
+        }
+
+        JsonElement json;
+        try
+        {
+            json = JsonSerializer.SerializeToElement(value);
+        }
+        catch (Exception e) when (e is NotSupportedException or JsonException or ArgumentException)
+        {
+            throw NewClaimError(name, "cannot be written as JSON", e);
+        }
+
+        if (name is "nbf" && !(json.ValueKind is JsonValueKind.Number && json.TryGetInt64(out _)))
+        {
+            throw NewClaimError(name, "must be a whole number of seconds");
+        }
+
+        if (name is "jti" && !(json.ValueKind is JsonValueKind.String && !string.IsNullOrWhiteSpace(json.GetString())))
+        {
+            throw NewClaimError(name, "must be text that is not blank");
+        }
+
+        writer.WritePropertyName(name);
+        json.WriteTo(writer);
+    }
+
+    private static ArgumentException NewClaimError(string name, string problem, Exception? cause = null) =>
+        new($"The claim {name} {problem}.", cause);
+
+    private void WriteHeader(Utf8JsonWriter writer, TokenDescription token)
+    {
+        if (string.IsNullOrWhiteSpace(token.TokenType))
+        {
+            throw new ArgumentException($"{nameof(TokenDescription.TokenType)} must not be empty.", nameof(token));
+        }
+
+        writer.WriteString("alg", _key.Algorithm);
+        writer.WriteString("kid", _key.KeyId);
+        writer.WriteString("typ", token.TokenType);
+    }
+
+    private void WriteClaims(Utf8JsonWriter writer, TokenDescription token)
+    {
+        if (string.IsNullOrWhiteSpace(token.Audience))
+        {
+            throw new ArgumentException($"{nameof(TokenDescription.Audience)} is required.", nameof(token));
+        }
+
+        long issuedAt = _clock.GetUtcNow().ToUnixTimeSeconds();
+        long lifetime = (token.Lifetime ?? s_defaultLifetime).Ticks / TimeSpan.TicksPerSecond;
+        if (lifetime < 1 || lifetime > s_lastPossibleSecond - issuedAt)
+        {
+            throw new ArgumentException(
+                "The token's lifetime must be 1 second or more, and must end at a time that can be written.",
+                nameof(token));
+        }
+
+        writer.WriteString("iss", _issuer);
+        writer.WriteString("aud", token.Audience);
+        if (token.Subject is not null)
+        {
+            writer.WriteString("sub", token.Subject);
+        }
+
+        writer.WriteNumber("iat", issuedAt);
+        writer.WriteNumber("exp", issuedAt + lifetime);
+        foreach ((string name, object value) in token.Claims)
+        {
+            WriteClaim(writer, name, value);
+        }
+    }
 }

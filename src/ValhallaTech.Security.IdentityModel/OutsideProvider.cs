@@ -22,6 +22,20 @@ public sealed class OutsideProvider
     /// </exception>
     public OutsideProvider(string issuer, string algorithm)
     {
+        ArgumentNullException.ThrowIfNull(issuer);
+        ArgumentNullException.ThrowIfNull(algorithm);
+        if (string.IsNullOrWhiteSpace(issuer))
+        {
+            throw new ArgumentException("The issuer must not be blank.", nameof(issuer));
+        }
+
+        if (!IsAllowed(algorithm))
+        {
+            throw new ArgumentException(
+                $"'{algorithm}' is not allowed for an outside provider. Only RS256 and PS256 are.",
+                nameof(algorithm));
+        }
+
         Issuer = issuer;
         Algorithm = algorithm;
     }
@@ -29,7 +43,10 @@ public sealed class OutsideProvider
     /// <summary>The provider's issuer. Never null.</summary>
     public string Issuer { get; }
 
-    /// <summary>The one algorithm that counts for this provider, <c>RS256</c> or <c>PS256</c>. Never null.</summary>
+    /// <summary>
+    /// The one algorithm that counts for this provider, <c>RS256</c> or <c>PS256</c>. Never null. A key of the provider
+    /// that names no <c>alg</c> counts for this one.
+    /// </summary>
     public string Algorithm { get; }
 
     /// <summary>
@@ -49,4 +66,8 @@ public sealed class OutsideProvider
     /// <c>/.well-known/openid-configuration</c>.
     /// </summary>
     public string? MetadataAddress { get; set; }
+
+    /// <summary>Whether an outside provider may use the algorithm.</summary>
+    internal static bool IsAllowed(string algorithm) =>
+        algorithm is SecurityAlgorithms.RsaSha256 or SecurityAlgorithms.RsaSsaPssSha256;
 }
