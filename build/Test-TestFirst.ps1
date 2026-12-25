@@ -296,7 +296,7 @@ function Get-ChainProblem {
         $pattern = "(?<![\w-])$([regex]::Escape($id))(?!\d)"
         if (@($Test | Where-Object { $_.kind -eq 'acceptance' -and $_.name -cmatch $pattern }).Count -eq 0) { "has no test for $id." }
     }
-    foreach ($class in $Plan.unitTestClasses) {
+    foreach ($class in @($Plan.unitTestClasses) + @($Plan.otherUnitTestClasses)) {
         if (@($Test | Where-Object { $_.kind -eq 'unit' -and $_.class -ceq $class }).Count -eq 0) { "has no test in $class." }
     }
     foreach ($guard in $Plan.guards) {

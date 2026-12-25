@@ -79,31 +79,77 @@ Describe 'Get-SpeedCodeHash' {
 }
 
 Describe 'The files of a release' {
-    # A stand-in for gh answers from $answers, by the end of the address. An address without an answer does not exist.
+    # A stand-in for gh answers from Answers, by a part of the address, and the longest part that fits wins. An address
+    # without an answer does not exist. A stand-in for the feed gives the packages in the folder Published.
     BeforeAll {
-        $sha = 'a' * 40
-        $names = 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore'
-        $previousGh = Get-Item -Path 'Function:global:gh' -ErrorAction Ignore
+        $script:sha = 'a' * 40
+        $script:newer = 'c' * 40
+        $script:names = 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore'
+        $script:previous = @{}
+        foreach ($name in 'gh', 'Invoke-WebRequest') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
+        $script:previousAttempt = $env:GITHUB_RUN_ATTEMPT
 
+        $github = @{}
+        $script:github = $github
         Set-Item -Path 'Function:global:gh' -Value {
             $global:LASTEXITCODE = 0
+            if ($args[0] -eq 'auth') { return 'made-up' }
             if ($args[0] -eq 'run') {
                 $folder = New-Item -ItemType Directory -Path $args[[Array]::IndexOf($args, '--dir') + 1] -Force
-                & $global:releaseTest.Download $folder.FullName $args[[Array]::IndexOf($args, '--name') + 1]
+                & $github.Download $folder.FullName $args[[Array]::IndexOf($args, '--name') + 1]
                 return
             }
             $address = @($args -like 'repos/*') + @($args -like 'users/*') | Select-Object -First 1
-            $key = $global:releaseTest.Answers.Keys | Where-Object { $address -like "*$_*" } | Select-Object -First 1
-            if ($key) { return $global:releaseTest.Answers[$key] }
+            $key = $github.Answers.Keys | Where-Object { $address.Contains($_) } | Sort-Object -Property Length -Descending | Select-Object -First 1
+            if ($key) { return $github.Answers[$key] }
             $global:LASTEXITCODE = 1
             'gh: Not Found (HTTP 404)'
+        }.GetNewClosure()
+        Set-Item -Path 'Function:global:Invoke-WebRequest' -Value {
+            $address = $args[[Array]::IndexOf($args, '-Uri') + 1]
+            if ($address -like '*/index.json') {
+                return @{ Content = '{"resources":[{"@id":"https://feed.test/download","@type":"PackageBaseAddress/3.0.0"}]}' }
+            }
+            if ($address -cne $address.ToLowerInvariant()) { throw "The feed does not know $address." }
+            $file = Join-Path -Path $github.Published -ChildPath ($address -split '/')[-1]
+            Copy-Item -LiteralPath $file -Destination $args[[Array]::IndexOf($args, '-OutFile') + 1]
+        }.GetNewClosure()
+
+        function Save-MadeUpPackage {
+            # Writes a package with one assembly. The time is only in the archive, and not in a file of the package.
+            param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01')
+
+            $dependency = $Id -like '*AspNetCore' ? "<dependency id=`"$($names[0])`" version=`"$Need`" />" : ''
+            $content = [ordered]@{
+                "$Id.nuspec"          = "<package><metadata><id>$Id</id><version>1.0.0</version><repository commit=`"$Commit`" />" +
+                "<dependencies>$dependency</dependencies></metadata></package>"
+                "lib/net11.0/$Id.dll" = $Code
+            }
+            $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
+            foreach ($name in $content.Keys) {
+                $entry = $archive.CreateEntry($name)
+                $entry.LastWriteTime = $Time
+                $writer = [IO.StreamWriter]::new($entry.Open())
+                $writer.Write($content[$name])
+                $writer.Dispose()
+            }
+            $archive.Dispose()
+        }
+
+        function ConvertTo-Status {
+            # One status of the commit, as GitHub gives it.
+            param([string]$State, [string]$Hour, [string]$Creator = 'IronSloth', [string]$Context = 'release/security-review')
+
+            @{ id = [int]$Hour; state = $State; context = $Context; created_at = "2027-01-01T${Hour}:00:00Z"; creator = @{ login = $Creator } } |
+                ConvertTo-Json -Compress
         }
     }
 
     AfterAll {
-        Remove-Item -Path 'Function:global:gh'
-        if ($previousGh) { Set-Item -Path 'Function:global:gh' -Value $previousGh.ScriptBlock }
-        Remove-Variable -Name 'releaseTest' -Scope Global -ErrorAction Ignore
+        foreach ($name in $previous.Keys) {
+            Remove-Item -Path "Function:global:$name"
+            if ($previous[$name]) { Set-Item -Path "Function:global:$name" -Value $previous[$name].ScriptBlock }
+        }
     }
 
     It 'the packages are <Name>' -ForEach @(
@@ -113,64 +159,137 @@ Describe 'The files of a release' {
         }
         @{ Name = 'refused when no push of the commit ran in CI'; Problem = 'No push of'; Change = { $answers['ci.yml/runs'] = '{"workflow_runs":[]}' } }
         @{ Name = 'refused when the tag exists'; Problem = 'already has the tag 1.0.0'; Change = { $answers['git/ref/tags/1.0.0'] = '{"ref":"refs/tags/1.0.0"}' } }
-        @{ Name = 'refused when the feed has one of them'; Problem = 'already has ValhallaTech.Security.IdentityModel.AspNetCore 1.0.0'
-            Change = { $answers['AspNetCore/versions'] = '[{"name":"1.0.0"}]' }
-        }
-        @{ Name = 'refused when a later core package would do'; Problem = 'and not exactly [1.0.0]'; Change = { $need = '1.0.0' } }
-        @{ Name = 'refused when they come from another commit'; Problem = 'and not aaaa'; Change = { $commit = 'b' * 40 } }
-    ) {
-        $answers = @{ 'ci.yml/runs' = '{"workflow_runs":[{"id":7,"run_started_at":"2027-01-01","conclusion":"success"}]}' }
-        $need = '[1.0.0]'
-        $commit = $sha
-        . $Change
-        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
-        $made = New-Item -ItemType Directory -Path "$target-made"
-        foreach ($id in $names) {
-            $archive = [IO.Compression.ZipFile]::Open((Join-Path -Path $made -ChildPath "$id.1.0.0.nupkg"), 'Create')
-            $writer = [IO.StreamWriter]::new($archive.CreateEntry("$id.nuspec").Open())
-            $writer.Write("<package><metadata><id>$id</id><version>1.0.0</version><repository commit=`"$commit`" /><dependencies>")
-            if ($id -like '*AspNetCore') { $writer.Write("<dependency id=`"$($names[0])`" version=`"$need`" />") }
-            $writer.Write('</dependencies></metadata></package>')
-            $writer.Dispose()
-            $archive.Dispose()
-        }
-        $download = { param([string]$Folder) Copy-Item -Path "$made/*" -Destination $Folder }.GetNewClosure()
-        $global:releaseTest = @{ Answers = $answers; Download = $download }
+        @{ Name = 'refused when a later core package would do'; Problem = 'and not exactly [1.0.0]'; Change = { $package.Need = '1.0.0' } }
+        @{ Name = 'refused when they come from another commit'; Problem = 'and not aaaa'; Change = { $package.Commit = 'b' * 40 } }
 
-        $global:LASTEXITCODE = 0
+        @{ Name = 'ready when an earlier attempt published one of them'; Problem = ''
+            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0"}]'; $package.Feed = "already has the same $($names[0])." }
+        }
+        @{ Name = 'refused when the feed has another package of that version'; Problem = 'and it is not the package of this release'
+            Change = { $answers['AspNetCore/versions'] = '[{"name":"1.0.0"}]'; $package.PublishedCode = 'other code' }
+        }
+        @{ Name = 'refused when the feed had one of them before this run'; Problem = 'already has ValhallaTech.Security.IdentityModel 1.0.0 from before this run'
+            Change = { $answers['IdentityModel/versions'] = '[{"name":"1.0.0"}]'; $env:GITHUB_RUN_ATTEMPT = '1' }
+        }
+
+        @{ Name = 'ready when master moved on with the same workflow files'; Problem = ''
+            Change = { $answers['git/ref/heads/master'] = "{`"object`":{`"sha`":`"$newer`"}}" }
+        }
+        @{ Name = 'refused when the workflow files on master changed'; Problem = 'the GitHub release could not be created'
+            Change = {
+                $answers['git/ref/heads/master'] = "{`"object`":{`"sha`":`"$newer`"}}"
+                $answers["contents/.github?ref=$newer"] = '[{"name":"workflows","sha":"2222"}]'
+            }
+        }
+
+        @{ Name = 'refused without the security approval'; Problem = 'has no status release/security-review'
+            Change = { $answers["commits/$sha/statuses"] = ConvertTo-Status -State 'success' -Hour '10' -Context 'release/other' }
+        }
+        @{ Name = 'refused when the approval was withdrawn'; Problem = "The newest status release/security-review is 'failure'"
+            Change = { $answers["commits/$sha/statuses"] = @((ConvertTo-Status -State 'success' -Hour '10'), (ConvertTo-Status -State 'failure' -Hour '11')) }
+        }
+        @{ Name = 'refused when somebody else approved last'; Problem = "was set by 'somebody' and not by IronSloth"
+            Change = { $answers["commits/$sha/statuses"] = @((ConvertTo-Status -State 'success' -Hour '10'), (ConvertTo-Status -State 'success' -Hour '11' -Creator 'somebody')) }
+        }
+        @{ Name = 'ready when the approval came after a refusal'; Problem = ''
+            Change = { $answers["commits/$sha/statuses"] = @((ConvertTo-Status -State 'success' -Hour '11'), (ConvertTo-Status -State 'failure' -Hour '10')) }
+        }
+    ) {
+        $answers = @{
+            'ci.yml/runs'                 = '{"workflow_runs":[{"id":7,"run_started_at":"2027-01-01","conclusion":"success"}]}'
+            'git/ref/heads/master'        = "{`"object`":{`"sha`":`"$sha`"}}"
+            "contents/.github?ref=$sha"   = '[{"name":"dependabot.yml","sha":"0000"},{"name":"workflows","sha":"1111"}]'
+            "contents/.github?ref=$newer" = '[{"name":"workflows","sha":"1111"}]'
+            "commits/$sha/statuses"       = ConvertTo-Status -State 'success' -Hour '10'
+        }
+        $package = @{ Need = '[1.0.0]'; Commit = $sha; PublishedCode = 'code'; Feed = 'does not have 1.0.0 yet' }
+        $env:GITHUB_RUN_ATTEMPT = '2'
+        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
         try {
+            . $Change
+            $made = New-Item -ItemType Directory -Path "$target-made"
+            $github.Published = (New-Item -ItemType Directory -Path "$target-published").FullName
+            foreach ($id in $names) {
+                $same = @{ Id = $id; Commit = $package.Commit; Need = $package.Need }
+                Save-MadeUpPackage -Path (Join-Path -Path $made -ChildPath "$id.1.0.0.nupkg") @same
+                $published = Join-Path -Path $github.Published -ChildPath "$($id.ToLowerInvariant()).1.0.0.nupkg"
+                Save-MadeUpPackage -Path $published -Code $package.PublishedCode -Time '2027-02-02' @same
+            }
+            $github.Download = { param([string]$Folder) Copy-Item -Path "$made/*" -Destination $Folder }.GetNewClosure()
+            $github.Answers = $answers
+
+            $global:LASTEXITCODE = 0
             $output = @(& (Join-Path -Path $build -ChildPath 'Save-ReleasePackage.ps1') -Sha $sha -Version 1.0.0 -Path $target) -join "`n"
             $exitCode = $LASTEXITCODE
         }
         catch { $output = $_.Exception.Message; $exitCode = 1 }
+        finally { $env:GITHUB_RUN_ATTEMPT = $previousAttempt }
 
         $exitCode | Should-Be ($Problem ? 1 : 0) -Because $output
-        $output.Contains($Problem) | Should-Be $true -Because $output
+        $output.Contains($Problem ? $Problem : "the feed $($package.Feed)") | Should-Be $true -Because $output
     }
 
-    It 'the speed reports are those of the first valid run' {
+    # What each attempt left for a system: a report that is good, void or expired, or none. Gone is a report that GitHub
+    # no longer lists, and copy is a job that the attempt did not repeat.
+    It 'the speed reports are those of the first valid run<Name>' -ForEach @(
+        @{ Name = ''; Expected = 'speed-linux-2 speed-windows-1'; Attempts = @(
+                @{ StartedAt = '2027-01-01T10:00:00Z'; windows = 'good'; linux = 'none' }
+                @{ StartedAt = '2027-01-01T11:00:00Z'; windows = 'good'; linux = 'good' })
+        }
+        @{ Name = ' that started after an expired report was gone'; Expected = 'speed-linux-1 speed-windows-3'; Attempts = @(
+                @{ StartedAt = '2027-01-01T10:00:00Z'; windows = 'expired'; linux = 'good' }
+                @{ StartedAt = '2027-01-01T11:00:00Z'; windows = 'good'; linux = 'expired' }
+                @{ StartedAt = '2027-05-01T10:00:00Z'; windows = 'good'; linux = 'good' })
+        }
+        @{ Name = ' that started after a report was no longer listed'; Expected = 'speed-linux-1 speed-windows-3'; Attempts = @(
+                @{ StartedAt = '2026-01-01T10:00:00Z'; windows = 'gone'; linux = 'good' }
+                @{ StartedAt = '2026-01-01T11:00:00Z'; windows = 'good'; linux = 'gone' }
+                @{ StartedAt = '2026-05-01T10:00:00Z'; windows = 'good'; linux = 'good' })
+        }
+        @{ Name = ', and a job that was not repeated is no run'; Expected = 'speed-linux-1 speed-windows-3'; Attempts = @(
+                @{ StartedAt = '2026-01-01T10:00:00Z'; windows = 'void'; linux = 'good' }
+                @{ StartedAt = '2026-01-01T11:00:00Z'; windows = 'copy'; linux = 'good' }
+                @{ StartedAt = '2026-01-01T12:00:00Z'; windows = 'good'; linux = 'copy' })
+        }
+    ) {
         $commit = & git -C $build rev-parse HEAD
         $answers = @{
-            'speed.yml/runs'  = @{ id = 9; event = 'workflow_dispatch'; run_attempt = 2; head_sha = $commit
+            'speed.yml/runs' = @{ id = 9; event = 'workflow_dispatch'; run_attempt = $Attempts.Count; head_sha = $commit
                 head_repository = @{ full_name = 'IronSloth/IdentityModel-Supa' }
             } | ConvertTo-Json -Compress
-            '9/attempts/1'    = '{"run_started_at":"2027-01-01T10:00:00Z"}'
-            '9/attempts/2'    = '{"run_started_at":"2027-01-01T11:00:00Z"}'
-            # The first attempt left no report for Linux.
-            '9/artifacts'     = '{"name":"speed-windows-1"}', '{"name":"speed-windows-2"}', '{"name":"speed-linux-2"}'
         }
-        $download = {
+        $void = @()
+        $reports = @()
+        for ($number = 1; $number -le $Attempts.Count; $number++) {
+            $attempt = $Attempts[$number - 1]
+            $answers["9/attempts/$number"] = "{`"run_started_at`":`"$($attempt.StartedAt)`"}"
+            $answers["9/attempts/$number/jobs"] = foreach ($system in 'windows', 'linux') {
+                $state = $attempt[$system]
+                $report = "speed-$system-$number"
+                if ($state -eq 'void') { $void += $report }
+                if ($state -in 'good', 'void', 'expired') {
+                    $reports += @{ name = $report; expired = $state -eq 'expired'; expires_at = '2027-04-01T00:00:00Z' } | ConvertTo-Json -Compress
+                }
+                @{
+                    name = "speed-$system"; runner_id = 5; conclusion = $state -eq 'none' ? 'failure' : 'success'
+                    completed_at = $state -eq 'copy' ? '2026-01-01T10:30:00Z' : '2028-01-01T00:00:00Z'
+                } | ConvertTo-Json -Compress
+            }
+        }
+        $answers['9/artifacts'] = $reports
+        $github.Answers = $answers
+        $github.Download = {
             param([string]$Folder, [string]$Name)
             $system = ($Name -split '-')[1]
-            Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "speed-$system.csv") -Value 'operation,controlRatio', "$Name,1.00", 'no control,'
-        }
-        $global:releaseTest = @{ Answers = $answers; Download = $download }
-        $target = Join-Path -Path $TestDrive -ChildPath 'reports'
+            $ratio = $Name -in $void ? '1.50' : '1.00'
+            Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "speed-$system.csv") -Value 'operation,controlRatio', "$Name,$ratio", 'no control,'
+        }.GetNewClosure()
+        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
 
         & (Join-Path -Path $build -ChildPath 'Save-SpeedReport.ps1') -Sha $commit -Path $target | Out-Null
 
         $first = Get-ChildItem -LiteralPath $target | Sort-Object -Property Name | ForEach-Object { (Import-Csv -LiteralPath $_.FullName)[0].operation }
-        ($first -join ' ') | Should-BeString 'speed-linux-2 speed-windows-1'
+        ($first -join ' ') | Should-BeString $Expected
     }
 }
 
@@ -178,7 +297,7 @@ Describe 'Test-TestFirst' {
     # A small repository with one chain. A stand-in for dotnet writes the results that the commit holds in results.txt,
     # one test on each line: the class, the method, the name, and the type of its exception when it failed.
     BeforeAll {
-        $standIn = @'
+        $script:standIn = @'
 param([string]$Script, [string]$Report)
 function global:dotnet {
     $lines = @(Get-Content -LiteralPath 'results.txt')
@@ -199,49 +318,52 @@ function global:dotnet {
 & $Script -ReportPath $Report
 exit $LASTEXITCODE
 '@
-        $chain = @{
+        $script:chain = @{
             chain = 'A'; runner = 'dotnet'; testsCommit = @{ subjectPrefix = 'test(WI-1):'; line = 'Chain: A' }
             acceptance = @('AC-1'); unitTestClasses = @('PartTests'); otherUnitTestClasses = @()
             guards = @(@{ criterion = 'AC-1'; name = 'AC-1: is off'; reason = 'Made up' })
             outsideTheChain = @(@{ class = 'HelperTests'; reason = 'Made up' })
         }
-        $kept = 'public class OldTests { [Fact] public void Kept() { } '
+        $script:kept = 'public class OldTests { [Fact] public void Kept() { } '
         $assertion = 'Xunit.Sdk.XunitException'
-        $goodRed = @("NewTests|Works|AC-1: works|$assertion", 'NewTests|IsOff|AC-1: is off|', "PartTests|Reads|reads|$assertion",
+        $script:goodRed = @("NewTests|Works|AC-1: works|$assertion", 'NewTests|IsOff|AC-1: is off|', "PartTests|Reads|reads|$assertion",
             'HelperTests|Helps|helps|', 'OldTests|Kept|kept|')
     }
 
     It 'reports <Name>' -ForEach @(
         @{ Name = 'a chain that was done tests first'; Change = {}; ExitCode = 0; Problem = '' }
         @{ Name = 'a test that passed when it was added'; ExitCode = 1; Problem = "'AC-1: works', which was 'passed' when it was added"
-            Change = { $red[0] = 'NewTests|Works|AC-1: works|' }
+            Change = { $results.Red[0] = 'NewTests|Works|AC-1: works|' }
         }
         @{ Name = 'a test that failed for another reason'; ExitCode = 1; Problem = "'reads', which was 'failed-otherwise' when it was added"
-            Change = { $red[2] = 'PartTests|Reads|reads|System.NullReferenceException' }
+            Change = { $results.Red[2] = 'PartTests|Reads|reads|System.NullReferenceException' }
         }
         @{ Name = 'tests that did not compile'; ExitCode = 1; Problem = "which was 'not-compiled' when it was added"
-            Change = { $red = @('does not compile') }
+            Change = { $results.Red = @('does not compile') }
         }
         @{ Name = 'a guard that no longer exists'; ExitCode = 1; Problem = "names the guard 'AC-1: is off'"
-            Change = { $red[1] = "NewTests|IsOff|AC-1: is off|$assertion" }
+            Change = { $results.Red[1] = "NewTests|IsOff|AC-1: is off|$assertion" }
         }
         @{ Name = 'a test that fails at HEAD'; ExitCode = 1; Problem = "'reads', which is 'failed' at HEAD"
-            Change = { $green[2] = "PartTests|Reads|reads|$assertion" }
+            Change = { $results.Green[2] = "PartTests|Reads|reads|$assertion" }
         }
         @{ Name = 'a test that is gone at HEAD'; ExitCode = 1; Problem = "'AC-1: works', which is 'missing' at HEAD"
-            Change = { $green = $green[1..4] }
+            Change = { $results.Green = $results.Green[1..4] }
+        }
+        @{ Name = 'a unit test class without a test'; ExitCode = 1; Problem = 'has no test in GoneTests.'
+            Change = { $plan.otherUnitTestClasses = @('GoneTests') }
         }
         @{ Name = 'a tests commit without a new test'; ExitCode = 1; Problem = 'has no test, so nothing shows that the tests came first'
-            Change = { $red = @('OldTests|Kept|kept|') }
+            Change = { $results.Red = @('OldTests|Kept|kept|') }
         }
     ) {
-        $red = @($goodRed)
-        $green = @($goodRed -replace '\|[\w.]+Exception$', '|')
+        $results = @{ Red = @($goodRed); Green = @($goodRed -replace '\|[\w.]+Exception$', '|') }
+        $plan = $chain.Clone()
         . $Change
         $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
         $files = @{
             'build/Test-TestFirst.ps1' = Get-Content -LiteralPath (Join-Path -Path $build -ChildPath 'Test-TestFirst.ps1') -Raw
-            'build/test-first.json'    = @{ chains = @($chain) } | ConvertTo-Json -Depth 5
+            'build/test-first.json'    = @{ chains = @($plan) } | ConvertTo-Json -Depth 5
             'test/Some.Tests/Old.cs'   = "$kept }"
             'results.txt'              = ''
         }
@@ -250,10 +372,10 @@ exit $LASTEXITCODE
             'test/Some.Tests/New.cs' = "public class NewTests { [Fact] }`npublic class PartTests { }`npublic class HelperTests { }"
             # A commit may change a test that was already there. That one does not count.
             'test/Some.Tests/Old.cs' = "$kept /* changed */ }"
-            'results.txt'            = $red
+            'results.txt'            = $results.Red
         }
         $testsCommit = Add-Commit -Folder $folder -File $testFiles -Message 'test(WI-1): add the tests', 'Chain: A'
-        Add-Commit -Folder $folder -File @{ 'results.txt' = $green; 'src/a.cs' = 'code' } -Message 'feat: add the code' | Out-Null
+        Add-Commit -Folder $folder -File @{ 'results.txt' = $results.Green; 'src/a.cs' = 'code' } -Message 'feat: add the code' | Out-Null
         $runner = Join-Path -Path $TestDrive -ChildPath 'Run.ps1'
         Set-Content -LiteralPath $runner -Value $standIn
         $reportPath = Join-Path -Path $folder -ChildPath 'report.json'
