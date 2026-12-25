@@ -570,9 +570,17 @@ BeforeAll {
                 }
 
                 $supported += $operation
-                if ($operation -cin $limited -and $null -eq $row.ControlRatio) { "$id has no control ratio for '$operation'." }
+                # The limit counts only where Microsoft.IdentityModel can do the same (decision A-1), and it opens A256GCM
+                # tokens on Windows only. So on Linux that one row may lack both the Microsoft time and the control ratio.
+                # With either of them it is judged like every other limited row. A missing number is $null here, and so is
+                # a cell that holds something else, but the loop over Unreadable has already reported the second.
+                $isCompared = $operation -cin $limited
+                if ($system -eq 'linux' -and $operation -ceq 'open and check encrypted') {
+                    $isCompared = $null -ne $row.MicrosoftMean -or $null -ne $row.ControlRatio
+                }
+                if ($isCompared -and $null -eq $row.ControlRatio) { "$id has no control ratio for '$operation'." }
                 if ($null -eq $row.LibraryMean) { "$id has no mean time for '$operation'." }
-                elseif ($operation -cin $limited) {
+                elseif ($isCompared) {
                     if ($null -eq $row.MicrosoftMean) {
                         "$id has no mean time of Microsoft.IdentityModel for '$operation'."
                         continue
