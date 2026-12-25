@@ -186,7 +186,7 @@ Describe 'The files of a release' {
         @{ Name = 'refused when another run published one of them while this one waited'; Problem = 'already has ValhallaTech.Security.IdentityModel 1.0.0 from before this run'
             Change = {
                 $answers['IdentityModel/versions'] = '[{"name":"1.0.0","created_at":"2027-01-01T10:20:00Z"}]'
-                $answers['runs/11/jobs'] = '{"jobs":[{"name":"gates","runner_id":5,"started_at":"2027-01-01T10:30:00Z"},{"name":"publish","runner_id":0,"started_at":"2027-01-01T10:00:00Z"}]}'
+                $answers['runs/11/jobs?filter=all'] ='{"jobs":[{"name":"gates","runner_id":5,"started_at":"2027-01-01T10:30:00Z"},{"name":"publish","runner_id":0,"started_at":"2027-01-01T10:00:00Z"}]}'
             }
         }
         @{ Name = 'refused when GitHub lists one of them and the feed does not give it'; Problem = 'but the feed does not give it'
@@ -223,7 +223,7 @@ Describe 'The files of a release' {
             "contents/.github?ref=$newer" = '[{"name":"workflows","sha":"1111"}]'
             "commits/$sha/statuses"       = ConvertTo-Status -State 'success' -Hour '10'
             # The job publish ran twice, and the first time counts.
-            'runs/11/jobs'                = '{"jobs":[{"name":"publish","runner_id":5,"started_at":"2027-01-01T11:00:00Z"},' +
+            'runs/11/jobs?filter=all'     ='{"jobs":[{"name":"publish","runner_id":5,"started_at":"2027-01-01T11:00:00Z"},' +
             '{"name":"publish","runner_id":5,"started_at":"2027-01-01T10:10:00Z"},{"name":"gates","runner_id":5,"started_at":"2027-01-01T08:00:00Z"}]}'
         }
         $package = @{ Need = '[1.0.0]'; Commit = $sha; PublishedCode = 'code'; Feed = 'does not have 1.0.0 yet'; Hidden = $false }
@@ -286,6 +286,28 @@ Describe 'The files of a release' {
         $answer = $result.IsSame ? "the same ($($result.Match))" : $result.IsThere ? 'another one' : 'not there'
         $answer | Should-BeString $Expected -CaseSensitive
         $result.Id | Should-BeString 'Some.Package' -CaseSensitive
+    }
+
+    It 'a path that stands twice in <Name> gives one false' -ForEach @(
+        @{ Name = 'the first package'; First = 2; Second = 1 }
+        @{ Name = 'the second package'; First = 1; Second = 2 }
+        @{ Name = 'both packages'; First = 2; Second = 2 }
+    ) {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $github.Published = (New-Item -ItemType Directory -Path (Join-Path -Path $folder -ChildPath 'feed')).FullName
+        $published = Join-Path -Path $github.Published -ChildPath 'some.package.1.0.0.nupkg'
+        $built = Join-Path -Path $folder -ChildPath 'Some.Package.1.0.0.nupkg'
+        # The times differ, so that the two archives never have the same bytes.
+        Save-Archive -Path $published -Time '2027-02-02' -File @(1..$First | ForEach-Object { , @('lib/a.dll', 'one') })
+        Save-Archive -Path $built -File @(1..$Second | ForEach-Object { , @('lib/a.dll', 'one') })
+
+        $answer = @(Test-PackageFile -Path $published -OtherPath $built)
+        $result = Compare-PublishedPackage -Package (Get-Item -LiteralPath $built) -Version '1.0.0'
+
+        $answer.Count | Should-Be 1
+        $answer[0] | Should-HaveType ([bool])
+        $answer[0] | Should-Be $false
+        $result.IsSame | Should-Be $false
     }
 
     # The feed was empty before the push. Core and AspNetCore say what it has after that, and Later what it gets while the

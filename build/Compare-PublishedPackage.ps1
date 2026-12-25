@@ -67,7 +67,9 @@ function Test-PackageFile {
     [OutputType([bool])]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$OtherPath)
 
-    $contents = foreach ($package in $Path, $OtherPath) {
+    # A plain loop. A return in a loop whose output is assigned gives what the loop gave before, and then its own value.
+    $contents = [Collections.Generic.List[object]]::new()
+    foreach ($package in $Path, $OtherPath) {
         $hashes = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
         $archive = [IO.Compression.ZipFile]::OpenRead($package)
         try {
@@ -79,7 +81,7 @@ function Test-PackageFile {
             }
         }
         finally { $archive.Dispose() }
-        , $hashes
+        $contents.Add($hashes)
     }
 
     $one, $other = $contents
