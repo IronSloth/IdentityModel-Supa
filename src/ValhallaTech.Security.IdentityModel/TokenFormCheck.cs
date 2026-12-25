@@ -20,7 +20,8 @@ internal static class TokenFormCheck
 
     /// <summary>
     /// Takes a token apart when it has 3 or 5 parts of base64url characters only, at most <see cref="MaxTokenLength"/>
-    /// characters, and a header that is one JSON object with no name twice and without <c>crit</c> and <c>zip</c>.
+    /// characters, and a header that is one JSON object with no name twice and without <c>crit</c> and <c>zip</c>. The claims
+    /// of a signed token must also be one JSON object with no name twice, and their times must be numbers.
     /// </summary>
     /// <param name="token">The text to check. Any text is allowed.</param>
     /// <param name="form">The parts and the header, or null when the form is wrong.</param>
@@ -51,7 +52,7 @@ internal static class TokenFormCheck
         }
 
         string[] parts = token.Split('.');
-        if (!TryReadHeader(parts[0], out JsonElement header))
+        if (!TryReadPart(parts[0], out JsonElement header))
         {
             error = "The token's header is not one JSON object in which every name is there once.";
             return false;
@@ -63,20 +64,39 @@ internal static class TokenFormCheck
             return false;
         }
 
+        // The other parts of an encrypted token are not JSON.
+        if (parts.Length == 3)
+        {
+            if (!TryReadPart(parts[1], out JsonElement claims))
+            {
+                error = "The token's claims are not one JSON object in which every name is there once.";
+                return false;
+            }
+
+            if (!IsNumberOrMissing(claims, "exp") || !IsNumberOrMissing(claims, "nbf") || !IsNumberOrMissing(claims, "iat"))
+            {
+                error = "The token's exp, nbf or iat is not a number.";
+                return false;
+            }
+        }
+
         form = new TokenForm(parts, header);
         error = null;
         return true;
     }
 
-    private static bool TryReadHeader(string encoded, out JsonElement header)
+    private static bool IsNumberOrMissing(JsonElement claims, string name) =>
+        !claims.TryGetProperty(name, out JsonElement time) || time.ValueKind is JsonValueKind.Number;
+
+    private static bool TryReadPart(string encoded, out JsonElement json)
     {
         try
         {
-            return StrictJson.TryReadObject(Base64Url.DecodeFromChars(encoded), out header);
+            return StrictJson.TryReadObject(Base64Url.DecodeFromChars(encoded), out json);
         }
         catch (FormatException)
         {
-            header = default;
+            json = default;
             return false;
         }
     }

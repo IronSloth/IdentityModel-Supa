@@ -13,6 +13,7 @@ public sealed class TokenDescription
 
     /// <summary>
     /// The user or client that the token is about, written as <c>sub</c>. Null, the default, leaves <c>sub</c> out.
+    /// Empty or blank text is refused.
     /// </summary>
     public string? Subject { get; set; }
 
@@ -28,7 +29,7 @@ public sealed class TokenDescription
     /// <summary>
     /// More claims for the token, by name. Empty by default, and never null. <c>iss</c>, <c>aud</c>, <c>sub</c>,
     /// <c>iat</c> and <c>exp</c> are refused here, because other settings and the clock decide them. <c>nbf</c> must be a
-    /// whole number of seconds, and <c>jti</c> must be text that is not blank.
+    /// whole number of seconds that is not later than <c>exp</c>, and <c>jti</c> must be text that is not blank.
     /// </summary>
     public IDictionary<string, object> Claims { get; } = new Dictionary<string, object>();
 }

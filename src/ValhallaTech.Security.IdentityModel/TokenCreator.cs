@@ -74,8 +74,8 @@ public sealed class TokenCreator
     /// <returns>The token in its compact form. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The audience is missing, or the lifetime, the token type or a claim is not allowed. The message names it, and no
-    /// token is made.
+    /// The audience is missing, or the subject, the lifetime, the token type or a claim is not allowed. The message names
+    /// it, and no token is made.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public async Task<string> CreateSignedAsync(TokenDescription token, CancellationToken ct = default)
@@ -102,7 +102,7 @@ public sealed class TokenCreator
         return Base64Url.EncodeToString(json.WrittenSpan);
     }
 
-    private static void WriteClaim(Utf8JsonWriter writer, string name, object value)
+    private static void WriteClaim(Utf8JsonWriter writer, string name, object value, long expires)
     {
         if (name is "iss" or "aud" or "sub" or "iat" or "exp")
         {
@@ -119,9 +119,17 @@ public sealed class TokenCreator
             throw NewClaimError(name, "cannot be written as JSON", e);
         }
 
-        if (name is "nbf" && !(json.ValueKind is JsonValueKind.Number && json.TryGetInt64(out _)))
+        if (name is "nbf")
         {
-            throw NewClaimError(name, "must be a whole number of seconds");
+            if (json.ValueKind is not JsonValueKind.Number || !json.TryGetInt64(out long notBefore))
+            {
+                throw NewClaimError(name, "must be a whole number of seconds");
+            }
+
+            if (notBefore > expires)
+            {
+                throw NewClaimError(name, "must not be later than exp");
+            }
         }
 
         if (name is "jti" && !(json.ValueKind is JsonValueKind.String && !string.IsNullOrWhiteSpace(json.GetString())))
@@ -155,6 +163,13 @@ public sealed class TokenCreator
             throw new ArgumentException($"{nameof(TokenDescription.Audience)} is required.", nameof(token));
         }
 
+        if (token.Subject is not null && string.IsNullOrWhiteSpace(token.Subject))
+        {
+            throw new ArgumentException(
+                $"{nameof(TokenDescription.Subject)} must not be blank. Null leaves sub out.",
+                nameof(token));
+        }
+
         long issuedAt = _clock.GetUtcNow().ToUnixTimeSeconds();
         long lifetime = (token.Lifetime ?? s_defaultLifetime).Ticks / TimeSpan.TicksPerSecond;
         if (lifetime < 1 || lifetime > s_lastPossibleSecond - issuedAt)
@@ -164,6 +179,7 @@ public sealed class TokenCreator
                 nameof(token));
         }
 
+        long expires = issuedAt + lifetime;
         writer.WriteString("iss", _issuer);
         writer.WriteString("aud", token.Audience);
         if (token.Subject is not null)
@@ -172,10 +188,10 @@ public sealed class TokenCreator
         }
 
         writer.WriteNumber("iat", issuedAt);
-        writer.WriteNumber("exp", issuedAt + lifetime);
+        writer.WriteNumber("exp", expires);
         foreach ((string name, object value) in token.Claims)
         {
-            WriteClaim(writer, name, value);
+            WriteClaim(writer, name, value, expires);
         }
     }
 }
