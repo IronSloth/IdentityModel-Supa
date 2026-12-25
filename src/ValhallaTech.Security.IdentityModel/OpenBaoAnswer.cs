@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Text;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -103,7 +102,7 @@ internal static class OpenBaoAnswer
         if (!TryReadData(answer, out JsonElement data)
             || StrictJson.ReadText(data, "signature") is not string text
             || !text.StartsWith(prefix, StringComparison.Ordinal)
-            || !TryDecode(text[prefix.Length..], out byte[] bytes))
+            || !StrictBase64Url.TryDecode(text[prefix.Length..], out byte[] bytes))
         {
             error = "OpenBao's answer does not have a signature of the right form and version";
             return false;
@@ -162,21 +161,6 @@ internal static class OpenBaoAnswer
         catch (CryptographicException)
         {
             return null;
-        }
-    }
-
-    /// <summary>Decodes base64url text in its shortest form, which has no padding and no white space.</summary>
-    private static bool TryDecode(string text, out byte[] bytes)
-    {
-        try
-        {
-            bytes = Base64Url.DecodeFromChars(text);
-            return Base64Url.EncodeToString(bytes) == text;
-        }
-        catch (FormatException)
-        {
-            bytes = [];
-            return false;
         }
     }
 }

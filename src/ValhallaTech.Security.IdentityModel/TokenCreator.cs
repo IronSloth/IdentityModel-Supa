@@ -110,8 +110,14 @@ public sealed class TokenCreator
     /// <returns>The encrypted token in its compact form, with the signed token inside. Never null.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="recipient"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed. The
-    /// message names it, and no token is made.
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed, or the
+    /// algorithm of a key in OpenBao was not allowed by name. The message names it, and no token is made.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The key is in OpenBao, and OpenBao did not sign. The message names OpenBao and the key.
+    /// </exception>
+    /// <exception cref="PlatformNotSupportedException">
+    /// The key is in OpenBao and needs ML-DSA, and the platform does not support it. The message names the algorithm.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public async Task<string> CreateEncryptedAsync(
