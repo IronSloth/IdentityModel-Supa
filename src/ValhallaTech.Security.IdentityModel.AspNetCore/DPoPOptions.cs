@@ -12,10 +12,15 @@ namespace ValhallaTech.Security.IdentityModel.AspNetCore;
 /// <para>
 /// A proof names the address of its request, and the API compares it with the host of the request. ASP.NET Core allows every
 /// host by default, so an app with DPoP must set <c>AllowedHosts</c>, in its configuration or in
-/// <see cref="HostFilteringOptions.AllowedHosts"/>, to the API's own names. Behind a proxy that sends the host in
-/// <c>X-Forwarded-Host</c>, the app must also set <see cref="ForwardedHeadersOptions.AllowedHosts"/> to those names, and the
-/// addresses of its proxies in <see cref="ForwardedHeadersOptions.KnownProxies"/> or
-/// <see cref="ForwardedHeadersOptions.KnownIPNetworks"/>.
+/// <see cref="HostFilteringOptions.AllowedHosts"/>, to the API's own names. A proxy should pass the <c>Host</c>
+/// header of the caller on.
+/// </para>
+/// <para>
+/// Behind a proxy that sends the caller's host in <c>X-Forwarded-Host</c> instead, the app must set
+/// <see cref="ForwardedHeadersOptions.AllowedHosts"/> to the API's own names, and the addresses of its proxies in
+/// <see cref="ForwardedHeadersOptions.KnownProxies"/> or <see cref="ForwardedHeadersOptions.KnownIPNetworks"/>.
+/// ASP.NET Core checks <see cref="HostFilteringOptions.AllowedHosts"/> before it reads that header, so that list then also
+/// needs the name that the proxy itself sends in <c>Host</c>.
 /// </para>
 /// <para>
 /// The API sends no nonce, so use tokens that are valid for a short time only.

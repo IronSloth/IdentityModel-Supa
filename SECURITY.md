@@ -1,5 +1,27 @@
-# Reporting Security Issues
+# Security Policy
 
-If you discover a security issue in this library, please practice [responsible disclosure](https://en.wikipedia.org/wiki/Responsible_disclosure) by privately contacting me at scott@scottbrady91.com.
+## Supported versions
 
-I ask that you show some common decency and empathy by contacting me before taking up arms on social media or attempting to create a CVE.
+Security fixes go into a new release of the latest version. Update both packages together.
+
+| Version | Supported |
+| --- | --- |
+| Latest 1.x release | Yes |
+| Older releases | No |
+
+## Report a vulnerability
+
+Report it in private, with GitHub's form for this repository:
+
+<https://github.com/IronSloth/IdentityModel-Supa/security/advisories/new>
+
+Only the maintainers can read your report, and they answer you there. Do not open a public issue, pull request or discussion about it.
+
+Please include:
+
+- the package and its version;
+- what an attacker could do;
+- the steps or the code that show it;
+- your .NET version and operating system.
+
+Please give us time to release a fix before you publish the details. We name you in the advisory when you want that.
