@@ -46,24 +46,26 @@ public class NewPasswordTagHelperTests
         return sut;
     }
 
-    /// <summary>Without an options accessor, the helper has no options.</summary>
+    /// <summary>A missing options accessor is an argument error.</summary>
     [Fact]
     [SuppressMessage("Style", "IDE1006", Justification = "The kept upstream tests keep their names.")]
     public void ctor_WhenOptionsAccessorIsNull_ExpectNullOptions()
     {
         _mockOptionsAccessor = null!;
-        NewPasswordTagHelper sut = CreateSut();
-        sut.Options.Should().BeNull();
+        Action act = () => CreateSut();
+
+        act.Should().ThrowExactly<ArgumentNullException>();
     }
 
-    /// <summary>When the accessor returns no options, the helper has none.</summary>
+    /// <summary>An accessor that returns no options is an argument error.</summary>
     [Fact]
     [SuppressMessage("Style", "IDE1006", Justification = "The kept upstream tests keep their names.")]
     public void ctor_WhenOptionsAccessorReturnsNullIsNull_ExpectNullOptions()
     {
         _mockOptionsAccessor.Setup(x => x.Value).Returns((IdentityOptions)null!);
-        NewPasswordTagHelper sut = CreateSut();
-        sut.Options.Should().BeNull();
+        Action act = () => CreateSut();
+
+        act.Should().Throw<ArgumentException>();
     }
 
     /// <summary>A missing context is an argument error.</summary>
