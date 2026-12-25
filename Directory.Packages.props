@@ -5,6 +5,7 @@
 
   <!-- Every Microsoft.IdentityModel package has the same version, and they move together. -->
   <ItemGroup Label="Microsoft.IdentityModel">
+    <PackageVersion Include="Microsoft.IdentityModel.Dpop" Version="8.26.0" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.26.0" />
   </ItemGroup>
