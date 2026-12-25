@@ -20,8 +20,8 @@ namespace ValhallaTech.Security.IdentityModel.Tests;
 internal sealed record OpenBaoRequest(HttpMethod Method, Uri Address, string Credential);
 
 /// <summary>
-/// Stands in for an OpenBao server with one key of up to three versions. A test can rotate the key, and can change or hold back each
-/// answer. Every byte of a signature is the number of the version that signed, so a test sees which one it was.
+/// Stands in for an OpenBao server with one key of up to three versions. A test can rotate the key, and can change or hold
+/// back each answer. Every byte of a signature is the number of the version that signed, so a test sees which one it was.
 /// </summary>
 internal sealed class VersionedOpenBao : HttpMessageHandler
 {
