@@ -65,37 +65,51 @@ function Get-CoverageReport {
 function Get-PackageFilePath {
     <#
     .SYNOPSIS
-    Gives a source file's path inside its package folder, which is the same on every system.
+    Gives the key of a source file within a package, which is the same on every system.
     .DESCRIPTION
     A report holds a file name relative to one of its source folders. The folders differ per system and per test
     project, and Windows may use backslashes.
+
+    A file in the package's own folder under src gives its path inside that folder. A package may also compile files
+    linked from another known package's folder; such a file gives ../<that package>/<path>. A file in neither throws.
     .PARAMETER PackageName
-    The package the file belongs to, which is also the name of its folder under src.
+    The package the report names for the file, which is also the name of its folder under src.
+    .PARAMETER KnownPackageName
+    The names of all known packages.
     .PARAMETER SourceFolder
     The source folders the report names.
     .PARAMETER FileName
     The file name as the report holds it.
     .EXAMPLE
-    Get-PackageFilePath -PackageName 'My.Package' -SourceFolder 'C:\repo\src\' -FileName 'My.Package\Keys\Key.cs'
+    Get-PackageFilePath -PackageName 'My.Package' -KnownPackageName 'My.Package' -SourceFolder 'C:\repo\src\' -FileName 'My.Package\Keys\Key.cs'
 
     Gives Keys/Key.cs.
     #>
     param(
         [Parameter(Mandatory)][string]$PackageName,
+        [Parameter(Mandatory)][string[]]$KnownPackageName,
         [Parameter(Mandatory)][AllowEmptyCollection()][AllowEmptyString()][string[]]$SourceFolder,
         [Parameter(Mandatory)][string]$FileName
     )
 
-    $packageFolder = "/src/$PackageName/"
-    foreach ($candidate in @($SourceFolder | ForEach-Object { "$_/$FileName" }) + $FileName) {
-        $fullName = $candidate.Replace('\', '/') -replace '/{2,}', '/'
-        $start = $fullName.LastIndexOf($packageFolder, [StringComparison]::Ordinal)
-        if ($start -ge 0) {
-            return $fullName.Substring($start + $packageFolder.Length)
+    $fullNames = @(@($SourceFolder | ForEach-Object { "$_/$FileName" }) + $FileName |
+            ForEach-Object { $_.Replace('\', '/') -replace '/{2,}', '/' })
+
+    # The package's own folder comes first. A file linked from another package's folder comes after it.
+    foreach ($folderName in @($PackageName) + @($KnownPackageName -cne $PackageName)) {
+        $packageFolder = "/src/$folderName/"
+        foreach ($fullName in $fullNames) {
+            $start = $fullName.LastIndexOf($packageFolder, [StringComparison]::Ordinal)
+            if ($start -ge 0) {
+                $file = $fullName.Substring($start + $packageFolder.Length)
+                # No path inside a package folder starts with ../, so a linked file cannot collide with an own file.
+                return $folderName -ceq $PackageName ? $file : "../$folderName/$file"
+            }
         }
     }
 
-    throw "The report places '$FileName' of $PackageName outside src/$PackageName."
+    $folders = @($KnownPackageName | ForEach-Object { "src/$_" }) -join ' and '
+    throw "The report places '$FileName' of $PackageName outside $folders."
 }
 
 function Test-PackageCode {
@@ -148,9 +162,10 @@ foreach ($report in $Path | ForEach-Object { Get-CoverageReport -Path $_ }) {
         $lines = $linesByPackage[$name]
         foreach ($class in $package.SelectNodes('classes/class')) {
             $fileParams = @{
-                PackageName  = $name
-                SourceFolder = $sourceFolders
-                FileName     = $class.GetAttribute('filename')
+                PackageName      = $name
+                KnownPackageName = $packageNames
+                SourceFolder     = $sourceFolders
+                FileName         = $class.GetAttribute('filename')
             }
             $file = Get-PackageFilePath @fileParams
 

@@ -5,7 +5,12 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
+// The AspNetCore package compiles a copy of this file, and two types cannot share one full name.
+#if ASPNETCORE_COPY
+namespace ValhallaTech.Security.IdentityModel.AspNetCore;
+#else
 namespace ValhallaTech.Security.IdentityModel;
+#endif
 
 /// <summary>
 /// The strict check of a token's form, before anything else reads the token. It needs no key and no settings.

@@ -20,6 +20,17 @@ public static class TokenAuthenticationExtensions
     /// example with <c>[Authorize(AuthenticationSchemes = "Bearer")]</c>.
     /// </para>
     /// <para>
+    /// With <see cref="TokenAuthenticationOptions.DPoP"/> set, a request must use the <c>DPoP</c> scheme in its
+    /// <c>Authorization</c> header. The name of the scheme in the app stays <c>Bearer</c>. A proof names the address that the
+    /// caller used, and the host in it must be one of the API's own names. So the app must set <c>AllowedHosts</c> to those
+    /// names, as the remarks on <see cref="DPoPOptions"/> say.
+    /// </para>
+    /// <para>
+    /// With DPoP behind a proxy, the app must set up ASP.NET Core's forwarded headers, so that the request has the scheme, the
+    /// host and the path prefix that the caller used. Call <c>UseForwardedHeaders()</c>, then <c>UseAuthentication()</c> and
+    /// <c>UseAuthorization()</c>, in this order. With only the first call, <c>WebApplication</c> runs authentication before it.
+    /// </para>
+    /// <para>
     /// The signed-in user has the token's claims, with their names as they are in the token. <c>Identity.Name</c> reads the
     /// claim <see cref="ClaimTypes.Name"/>, and <c>[Authorize(Roles = "…")]</c> reads the claims
     /// <see cref="ClaimTypes.Role"/>. Both names are long addresses, so claims named <c>name</c>, <c>role</c> or
@@ -54,7 +65,11 @@ public static class TokenAuthenticationExtensions
             {
                 var settings = new TokenAuthenticationOptions();
                 configure(settings);
-                scheme.Validator = new TokenValidator(settings, provider.GetService<TimeProvider>());
+                TimeProvider clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
+                scheme.Validator = new TokenValidator(settings, clock);
+                scheme.ProofStep = settings.DPoP is { } dpop
+                    ? new DPoPProofStep(dpop, settings.AllowES512, provider, clock)
+                    : null;
             })
             .ValidateOnStart();
 

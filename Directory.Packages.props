@@ -5,6 +5,7 @@
 
   <!-- Every Microsoft.IdentityModel package has the same version, and they move together. -->
   <ItemGroup Label="Microsoft.IdentityModel">
+    <PackageVersion Include="Microsoft.IdentityModel.Dpop" Version="8.26.0" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.26.0" />
   </ItemGroup>
@@ -12,6 +13,7 @@
   <ItemGroup Label="Tests">
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0" />
     <PackageVersion Include="coverlet.MTP" Version="10.1.1" />
+    <PackageVersion Include="Duende.AccessTokenManagement" Version="4.3.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
