@@ -7,8 +7,8 @@ using Microsoft.IdentityModel.Tokens;
 namespace ValhallaTech.Security.IdentityModel;
 
 /// <summary>
-/// Reads the parts of a JSON Web Key. When the parts do not make a key, every import here throws a
-/// <see cref="CryptographicException"/>, on every platform.
+/// Reads the parts of a JSON Web Key, and gets them from a public key in another form. When the parts or the text do not
+/// make a key, every import here throws a <see cref="CryptographicException"/>, on every platform.
 /// </summary>
 internal static class JwkParts
 {
@@ -86,6 +86,37 @@ internal static class JwkParts
 
         key.Dispose();
         throw new CryptographicException("The public part does not belong to the private part.");
+    });
+
+    /// <summary>Gets the parts of a public EC key from PEM text. The key must be on the curve of the algorithm.</summary>
+    internal static JsonWebKey ReadPublicPem(string pem, EcAlgorithm algorithm) => Import(() =>
+    {
+        using var key = ECDsa.Create();
+        key.ImportFromPem(pem);
+        ECParameters parameters = key.ExportParameters(includePrivateParameters: false);
+
+        return pem.AsSpan()[PemEncoding.Find(pem).Label] is "PUBLIC KEY" && algorithm.IsOn(parameters.Curve)
+            ? new JsonWebKey
+            {
+                Kty = JsonWebAlgorithmsKeyTypes.EllipticCurve,
+                Crv = algorithm.CurveName,
+                X = Encode(parameters.Q.X),
+                Y = Encode(parameters.Q.Y),
+            }
+            : throw new CryptographicException("The text is not a public key on the right curve.");
+    });
+
+    /// <summary>
+    /// Gets the parts of a public ML-DSA key from base64 text. Any bytes of the right length are such a key, so this also
+    /// works on a platform without ML-DSA.
+    /// </summary>
+    internal static JsonWebKey ReadPublicMLDsa(string base64, string algorithm) => Import(() =>
+    {
+        byte[] key = Convert.FromBase64String(base64);
+
+        return key.Length == MLDsaAlgorithms.WithName(algorithm)?.PublicKeySizeInBytes
+            ? new JsonWebKey { Kty = JsonWebAlgorithmsKeyTypes.Akp, Alg = algorithm, Pub = Encode(key) }
+            : throw new CryptographicException("The key has the wrong length.");
     });
 
     /// <summary>Encodes a part of a key as base64url. Null gives empty text.</summary>

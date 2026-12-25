@@ -79,10 +79,13 @@ internal sealed class LocalSigningKey : SigningKey
     }
 
     /// <inheritdoc/>
-    internal override ValueTask<byte[]> SignAsync(byte[] data, CancellationToken ct)
+    internal override ValueTask<(byte[] Data, byte[] Signature)> SignAsync(
+        Func<string, string, byte[]> writeData,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(_signer.Sign(data));
+        byte[] data = writeData(Algorithm, KeyId);
+        return ValueTask.FromResult((data, _signer.Sign(data)));
     }
 
     /// <inheritdoc/>

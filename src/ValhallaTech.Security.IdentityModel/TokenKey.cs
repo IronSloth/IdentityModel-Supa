@@ -16,6 +16,9 @@ public abstract class TokenKey : IDisposable
     }
 
     /// <summary>The one algorithm that this key counts for, such as <c>ES384</c>. Never null.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// The key is an <see cref="OpenBaoSigningKey"/> that has not been read from OpenBao yet.
+    /// </exception>
     public abstract string Algorithm { get; }
 
     /// <summary>The key ID, written as <c>kid</c>. Never empty.</summary>
@@ -28,9 +31,15 @@ public abstract class TokenKey : IDisposable
     /// The keys to write. Neither the sequence nor a key in it may be null, and no two keys may have the same key ID.
     /// </param>
     /// <param name="ct">Cancels the export.</param>
-    /// <returns>The JSON text of the key set, with one entry for each key. Never null.</returns>
+    /// <returns>
+    /// The JSON text of the key set. Never null. It has one entry for each key. For a key in OpenBao, it has one for each
+    /// version from the key's <c>min_decryption_version</c> on.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="keys"/> is null.</exception>
     /// <exception cref="ArgumentException">A key is null, or two keys have the same key ID. The message names the ID.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// OpenBao did not give a key that the library can use. The message names OpenBao and the key.
+    /// </exception>
     public static async ValueTask<string> ExportPublicKeySetAsync(IEnumerable<TokenKey> keys, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(keys);
@@ -42,9 +51,12 @@ public abstract class TokenKey : IDisposable
                 throw new ArgumentException("A key is null.", nameof(keys));
             }
 
-            if (!jwks.TryAdd(key.KeyId, await key.ExportPublicJwkAsync(ct).ConfigureAwait(false)))
+            foreach ((string keyId, string jwk) in await key.ExportPublishedJwksAsync(ct).ConfigureAwait(false))
             {
-                throw new ArgumentException($"Two keys have the key ID '{key.KeyId}'.", nameof(keys));
+                if (!jwks.TryAdd(keyId, jwk))
+                {
+                    throw new ArgumentException($"Two keys have the key ID '{keyId}'.", nameof(keys));
+                }
             }
         }
 
@@ -76,6 +88,11 @@ public abstract class TokenKey : IDisposable
         ReleaseKey();
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>Writes every entry that a published key set holds for this key, each with its key ID.</summary>
+    /// <param name="ct">Cancels the export.</param>
+    internal virtual async ValueTask<IReadOnlyList<(string KeyId, string Jwk)>> ExportPublishedJwksAsync(
+        CancellationToken ct) => [(KeyId, await ExportPublicJwkAsync(ct).ConfigureAwait(false))];
 
     /// <summary>Releases what this key created itself.</summary>
     private protected abstract void ReleaseKey();
