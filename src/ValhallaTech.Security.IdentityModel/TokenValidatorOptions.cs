@@ -62,6 +62,12 @@ public class TokenValidatorOptions
     public ICollection<JsonWebKey> IssuerKeys { get; } = [];
 
     /// <summary>
+    /// The app's own keys that open encrypted tokens. Empty by default, and never null. While it is empty, every encrypted
+    /// token is refused. No two keys may have the same key ID. The keys stay the app's to dispose.
+    /// </summary>
+    public ICollection<DecryptionKey> DecryptionKeys { get; } = [];
+
+    /// <summary>
     /// The <c>https</c> address of the metadata document of <see cref="Issuer"/>. Null, the default, means the issuer
     /// followed by <c>/.well-known/openid-configuration</c>.
     /// </summary>

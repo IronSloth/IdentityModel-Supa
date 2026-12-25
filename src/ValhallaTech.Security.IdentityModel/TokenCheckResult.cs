@@ -42,6 +42,12 @@ public sealed class TokenCheckResult
     /// </summary>
     public bool IssuerUnavailable { get; internal init; }
 
+    /// <summary>
+    /// The trusted issuer whose rules checked the token. Null when the check ended before it reached one. An encrypted
+    /// token shows its issuer nowhere else.
+    /// </summary>
+    internal string? Issuer { get; init; }
+
     /// <summary>Makes the result for a refused token.</summary>
     /// <param name="error">Why, without any claim's value.</param>
     internal static TokenCheckResult Refused(string error) => new() { Error = error };

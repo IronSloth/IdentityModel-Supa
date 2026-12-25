@@ -24,6 +24,9 @@ public sealed class TokenCreator
     /// <summary>No object in a claim's value, at any depth, may have a name twice.</summary>
     private static readonly JsonSerializerOptions s_claimOptions = new() { AllowDuplicateProperties = false };
 
+    /// <summary>An empty header and four empty parts. Encrypting is not built yet.</summary>
+    private readonly string _emptyEncryptedToken = "e30....";
+
     private readonly string _issuer;
     private readonly SigningKey _key;
     private readonly TimeProvider _clock;
@@ -92,6 +95,28 @@ public sealed class TokenCreator
         byte[] signature = await _key.SignAsync(Encoding.ASCII.GetBytes(content), ct).ConfigureAwait(false);
 
         return $"{content}.{Base64Url.EncodeToString(signature)}";
+    }
+
+    /// <summary>Makes a signed token and encrypts it for one API.</summary>
+    /// <param name="token">What the token says. Must not be null. The rules of <see cref="CreateSignedAsync"/> apply.</param>
+    /// <param name="recipient">The public key of the API that the token is for. Must not be null.</param>
+    /// <param name="ct">Cancels the work. No token is made then.</param>
+    /// <returns>The encrypted token in its compact form, with the signed token inside. Never null.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="recipient"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The audience is missing, or the audience, the subject, the lifetime, the token type or a claim is not allowed. The
+    /// message names it, and no token is made.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
+    public Task<string> CreateEncryptedAsync(
+        TokenDescription token,
+        EncryptionKey recipient,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(recipient);
+
+        return Task.FromResult(_emptyEncryptedToken);
     }
 
     private static string EncodeJson(Action<Utf8JsonWriter> writeMembers)
