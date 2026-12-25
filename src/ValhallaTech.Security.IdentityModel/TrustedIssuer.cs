@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -20,15 +20,16 @@ internal sealed class TrustedIssuer
     private readonly string _audience;
     private readonly string[] _tokenTypes;
     private readonly TimeProvider _clock;
-
-    /// <summary>The settings for each key by key ID, or null when the read failed. The first token starts the read.</summary>
-    private readonly Lazy<Task<Dictionary<string, KeySettings>?>> _keys;
+    private readonly IssuerKeySource _keys;
 
     /// <summary>Keeps the settings of one issuer.</summary>
     /// <param name="issuer">The issuer, exactly as its tokens write it.</param>
     /// <param name="audience">The app's own name in <c>aud</c>.</param>
     /// <param name="tokenType">The exact type of the issuer's tokens, or null for access tokens.</param>
-    /// <param name="readKeys">Gives the issuer's keys by key ID, or null when they cannot be read.</param>
+    /// <param name="readKeys">
+    /// Gives the issuer's keys by key ID, or null when they cannot be read. It is called again for keys that the app gave
+    /// too, and gives the same ones each time, so those never expire.
+    /// </param>
     /// <param name="clock">The app's clock.</param>
     internal TrustedIssuer(
         string issuer,
@@ -41,43 +42,56 @@ internal sealed class TrustedIssuer
         _audience = audience;
         _tokenTypes = tokenType is null ? s_accessTokenTypes : [tokenType];
         _clock = clock;
-        _keys = new(() => ReadSettingsAsync(readKeys));
+        _keys = new IssuerKeySource(readKeys, MakeParameters, clock);
     }
 
     /// <summary>Checks a token that names this issuer.</summary>
     internal async Task<TokenCheckResult> CheckAsync(JsonWebToken token, CancellationToken ct)
     {
-        Dictionary<string, KeySettings>? keys = await _keys.Value.WaitAsync(ct).ConfigureAwait(false);
-        if (keys is null)
-        {
-            return new TokenCheckResult { Error = "The keys of the token's issuer could not be read.", IssuerUnavailable = true };
-        }
-
         // A JSON null gives null here. It counts as missing, and no key has an empty ID.
-        if (!keys.TryGetValue(token.Kid ?? string.Empty, out KeySettings? key))
+        IssuerKeyLookup lookup = await _keys.FindAsync(token.Kid ?? string.Empty, ct).ConfigureAwait(false);
+        ClaimsIdentity? identity = null;
+        string? error;
+        if (lookup.Key is not { } key)
         {
-            return TokenCheckResult.Refused("The token's kid names no key of its issuer.");
+            error = lookup.HasLastReadFailed
+                ? "The keys of the token's issuer could not be read."
+                : "The token's kid names no key of its issuer.";
+        }
+        else if (token.Alg != key.Algorithm)
+        {
+            error = "The token's alg is not the algorithm of its key.";
+        }
+        else
+        {
+            TokenValidationResult result = await s_handler.ValidateTokenAsync(token, key.Parameters).ConfigureAwait(false);
+            error = result.IsValid ? ReadIdentity(result, out identity) : Describe(result.Exception);
         }
 
-        if (token.Alg != key.Algorithm)
+        return new TokenCheckResult
         {
-            return TokenCheckResult.Refused("The token's alg is not the algorithm of its key.");
-        }
-
-        TokenValidationResult result = await s_handler.ValidateTokenAsync(token, key.Parameters).ConfigureAwait(false);
-        return result.IsValid ? Accept(result) : TokenCheckResult.Refused(Describe(result.Exception));
+            IsValid = error is null,
+            Identity = identity,
+            Error = error,
+            IssuerUnavailable = lookup.HasLastReadFailed,
+            IssuerReadNumber = lookup.ReadNumber,
+        };
     }
 
-    private static TokenCheckResult Accept(TokenValidationResult result)
+    /// <summary>Reads the identity of a token that passed every check.</summary>
+    /// <returns>Why the claims cannot be read, or null when they can.</returns>
+    private static string? ReadIdentity(TokenValidationResult result, out ClaimsIdentity? identity)
     {
         try
         {
-            return new TokenCheckResult { IsValid = true, Identity = result.ClaimsIdentity };
+            identity = result.ClaimsIdentity;
+            return null;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException)
         {
             // The claims are read here for the first time. An actor claim that is no token itself ends here.
-            return TokenCheckResult.Refused("The token's claims cannot be read.");
+            identity = null;
+            return "The token's claims cannot be read.";
         }
     }
 
@@ -91,16 +105,6 @@ internal sealed class TrustedIssuer
         _ => "The token is not valid.",
     };
 
-    private async Task<Dictionary<string, KeySettings>?> ReadSettingsAsync(
-        Func<Task<IReadOnlyDictionary<string, IssuerKey>?>> readKeys)
-    {
-        IReadOnlyDictionary<string, IssuerKey>? keys = await readKeys().ConfigureAwait(false);
-        return keys?.Values.ToDictionary(
-            key => key.KeyId,
-            key => new KeySettings(key.Algorithm, MakeParameters(key)),
-            StringComparer.Ordinal);
-    }
-
     private TokenValidationParameters MakeParameters(IssuerKey key) => new()
     {
         IssuerSigningKey = key.Key,
@@ -112,7 +116,4 @@ internal sealed class TrustedIssuer
         ValidTypes = _tokenTypes,
         LifetimeValidator = (notBefore, expires, _, _) => LifetimeRule.IsCurrent(notBefore, expires, _clock.GetUtcNow()),
     };
-
-    /// <summary>The one algorithm of a key, and the fixed settings that check a token with that key only.</summary>
-    private sealed record KeySettings(string Algorithm, TokenValidationParameters Parameters);
 }

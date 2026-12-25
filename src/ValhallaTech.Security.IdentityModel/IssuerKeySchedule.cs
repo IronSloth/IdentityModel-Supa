@@ -55,5 +55,25 @@ internal static class IssuerKeySchedule
         DateTimeOffset? lastSuccessfulRead,
         DateTimeOffset? lastReadStarted,
         bool isReadRunning,
-        bool isKeyIdKnown) => IssuerKeyStep.None;
+        bool isKeyIdKnown)
+    {
+        bool hasKey = isKeyIdKnown && now - lastSuccessfulRead < s_trustedFor;
+        if (hasKey && now - lastSuccessfulRead < s_readAgainAfter)
+        {
+            return IssuerKeyStep.UseKeys;
+        }
+
+        // A clock can jump 5 minutes while a read runs, and that read is still the only one.
+        if (isReadRunning)
+        {
+            return hasKey ? IssuerKeyStep.UseKeys : IssuerKeyStep.WaitForRunningRead;
+        }
+
+        if (now - lastReadStarted < s_betweenReads)
+        {
+            return hasKey ? IssuerKeyStep.UseKeys : IssuerKeyStep.Refuse;
+        }
+
+        return hasKey ? IssuerKeyStep.UseKeysAndStartRead : IssuerKeyStep.StartReadAndWait;
+    }
 }
