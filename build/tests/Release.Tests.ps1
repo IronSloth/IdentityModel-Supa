@@ -109,12 +109,20 @@ BeforeAll {
         (@($Text -split "`n" | Where-Object { $_.Trim() }) | Select-Object -Last 3) -join ' / '
     }
 
+    function Invoke-Git {
+        # Runs git in the repository and gives its output. A command that fails stops the check.
+        param([string[]]$Argument, [int[]]$GoodExitCode = 0)
+
+        & git -C $root @Argument
+        if ($LASTEXITCODE -notin $GoodExitCode) { throw "git $($Argument -join ' ') ended with exit code $LASTEXITCODE." }
+    }
+
     function Get-CommitPath {
         # The paths of all files in the commit that match a pattern.
         param([string]$Match = '.')
 
         if (-not $cache.Contains('paths')) {
-            $cache['paths'] = @(& git -C $root -c core.quotepath=off ls-tree -r --name-only $Sha)
+            $cache['paths'] = @(Invoke-Git -Argument '-c', 'core.quotepath=off', 'ls-tree', '-r', '--name-only', $Sha)
         }
 
         $cache['paths'] | Where-Object { $_ -match $Match }
@@ -124,7 +132,7 @@ BeforeAll {
         # The text of a file in the commit, or an empty text when the commit does not hold it.
         param([string]$Path)
 
-        if (@(Get-CommitPath) -ccontains $Path) { @(& git -C $root show "${Sha}:$Path") -join "`n" } else { '' }
+        if (@(Get-CommitPath) -ccontains $Path) { @(Invoke-Git -Argument 'show', "${Sha}:$Path") -join "`n" } else { '' }
     }
 
     function Get-CommitCopy {
@@ -132,7 +140,7 @@ BeforeAll {
         if (-not $cache.Contains('copy')) {
             $archive = Join-Path -Path $tempRoot -ChildPath 'commit.zip'
             $folder = Join-Path -Path $tempRoot -ChildPath 'commit'
-            & git -C $root archive --format=zip -o $archive $Sha
+            Invoke-Git -Argument 'archive', '--format=zip', '-o', $archive, $Sha
             Expand-Archive -LiteralPath $archive -DestinationPath $folder
             $cache['copy'] = $folder
         }
@@ -144,6 +152,8 @@ BeforeAll {
         # The scripts of build/ run from the working tree, so it must hold the commit under test.
         $head = & git -C $root rev-parse HEAD
         if ($head -ne $Sha) { "The working tree is at $head and not at $Sha." }
+        $changes = @(Invoke-Git -Argument 'status', '--porcelain', '--', 'build')
+        if ($changes.Count -gt 0) { "build/ has uncommitted changes: $($changes.Trim() -join ', ')." }
     }
 
     function Get-GitHub {
@@ -255,7 +265,9 @@ BeforeAll {
         }
 
         $folder = Save-RunArtifact -RunId $run.id -Name $artifact.name
-        foreach ($project in Get-CommitPath -Match '^test/.+\.csproj$') {
+        $projects = @(Get-CommitPath -Match '^test/.+\.csproj$')
+        if ($projects.Count -eq 0) { $result.Problem += 'The commit has no test project.' }
+        foreach ($project in $projects) {
             $name = [IO.Path]::GetFileNameWithoutExtension($project)
             $projectFolder = Join-Path -Path $folder -ChildPath $name
             $file = (Test-Path -LiteralPath $projectFolder) ?
@@ -332,6 +344,10 @@ BeforeAll {
         # Only the publish job may write packages, and it waits in the environment for the owner alone.
         $publishJob = $null
         foreach ($workflow in Get-Workflow) {
+            # The workflow's own token is the only secret that a workflow may use.
+            $content = ConvertTo-Json -InputObject $workflow.Content -Depth 50
+            if ($content -match '\$\{\{((?!\}\}).)*secrets\b(?!\.GITHUB_TOKEN\b)|"secrets"\s*:') { "$($workflow.Name) uses a secret other than GITHUB_TOKEN." }
+
             foreach ($jobName in $workflow.Content['jobs'].Keys) {
                 $job = $workflow.Content['jobs'][$jobName]
                 $isPublishJob = $workflow.Name -ceq 'release.yml' -and $jobName -ceq 'publish'
@@ -385,7 +401,11 @@ BeforeAll {
 
         $approval = Get-SecurityApproval
         if (-not $approval) { "Commit $Sha has no status $approvalContext." }
-        elseif ($approval.state -ne 'success') { "The newest status $approvalContext is '$($approval.state)'." }
+        else {
+            $setBy = $approval.creator?.login
+            if ($setBy -cne $owner) { "The newest status $approvalContext was set by '$setBy' and not by $owner." }
+            if ($approval.state -ne 'success') { "The newest status $approvalContext is '$($approval.state)'." }
+        }
 
         Get-PublishRuleProblem
     }
@@ -408,51 +428,82 @@ BeforeAll {
         }
     }
 
+    function ConvertTo-Measurement {
+        # The number in a cell of a speed report, or $null when the cell holds no finite number above 0.
+        param([string]$Text)
+
+        $number = 0.0
+        $isNumber = [double]::TryParse($Text, 'Float', [cultureinfo]::InvariantCulture, [ref]$number)
+        $isNumber -and [double]::IsFinite($number) -and $number -gt 0 ? $number : $null
+    }
+
     function Get-SpeedRun {
-        # Every attempt of every speed.yml run, for each system, in the form that Select-SpeedRun takes.
+        # Every attempt of every speed.yml run, for each system, in the form that Select-SpeedRun takes. Only runs of
+        # this repository's own code count, so none of a pull request and none of a fork. CodeHash comes from the run's
+        # commit, and ReportedHash holds what the report says. A run of the release's code that cannot be read in full
+        # stops the check. A run of other code never does, so what cannot be read of it is left out.
         #
         # Attempt n of a run keeps the artifact speed-<system>-<n>, which holds speed-<system>.csv. That file has one
         # line for each operation, with at least these columns: operation, supported (yes or no), libraryMeanNs,
         # microsoftMeanNs, controlRatio, microsoftVersion and codeHash. A value that was not measured is empty.
-        foreach ($run in Get-GitHubList -Path "repos/$repository/actions/workflows/speed.yml/runs" -Property 'workflow_runs') {
+        param([string]$ReleaseHash)
+
+        $numberColumns = 'libraryMeanNs', 'microsoftMeanNs', 'controlRatio'
+        $ownRuns = Get-GitHubList -Path "repos/$repository/actions/workflows/speed.yml/runs" -Property 'workflow_runs' |
+            Where-Object { $_.event -ne 'pull_request' -and $_.head_repository?.full_name -eq $repository }
+        foreach ($run in $ownRuns) {
             & git -C $root cat-file -e "$($run.head_sha)^{commit}" 2>$null
-            $commitHash = $LASTEXITCODE -eq 0 ?
-                (Get-SpeedCodeHash -Commit $run.head_sha -RepositoryPath $root) :
-                'a commit that is not in this clone'
+            if ($LASTEXITCODE -ne 0) { throw "This clone does not hold commit $($run.head_sha) of speed run $($run.id). Fetch it first." }
+            $commitHash = Get-SpeedCodeHash -Commit $run.head_sha -RepositoryPath $root
+            if (-not $commitHash) { throw "Commit $($run.head_sha) of speed run $($run.id) has no code hash." }
+            $isReleaseCode = $commitHash -eq $ReleaseHash
+            if ($isReleaseCode -and -not ($run.run_attempt -ge 1)) { throw "Speed run $($run.id) states no attempt." }
 
             for ($attempt = 1; $attempt -le $run.run_attempt; $attempt++) {
                 $record = Get-GitHub -Path "repos/$repository/actions/runs/$($run.id)/attempts/$attempt"
-                if ($record.Status -ne 200) { throw "Attempt $attempt of speed run $($run.id) cannot be read." }
+                if ($isReleaseCode -and ($record.Status -ne 200 -or $record.Body.run_started_at -isnot [datetime])) {
+                    throw "Attempt $attempt of speed run $($run.id) cannot be read."
+                }
 
                 foreach ($system in $systems) {
-                    $name = "speed-$system-$attempt"
-                    $artifact = Get-RunArtifact -RunId $run.id | Where-Object { $_.name -ceq $name }
-                    # A report that GitHub deleted could have been a failure, so it is never taken for a void run.
-                    if ($artifact -and $artifact.expired) { throw "GitHub no longer keeps $name of speed run $($run.id)." }
+                    try {
+                        $name = "speed-$system-$attempt"
+                        $artifact = Get-RunArtifact -RunId $run.id | Where-Object { $_.name -ceq $name }
+                        # A report that GitHub deleted could have been a failure, so it is never taken for a void run.
+                        if ($artifact -and $artifact.expired) { throw "GitHub no longer keeps $name of speed run $($run.id)." }
 
-                    $rows = @()
-                    if ($artifact) {
-                        $folder = Save-RunArtifact -RunId $run.id -Name $name
-                        $rows = @(Import-Csv -LiteralPath (Join-Path -Path $folder -ChildPath "speed-$system.csv"))
-                    }
+                        $rows = @()
+                        if ($artifact) {
+                            $folder = Save-RunArtifact -RunId $run.id -Name $name
+                            $rows = @(Import-Csv -LiteralPath (Join-Path -Path $folder -ChildPath "speed-$system.csv"))
+                            # Only a run without a report is void. A report without a line is not readable.
+                            if ($rows.Count -eq 0) { throw "The report $name of speed run $($run.id) holds no line." }
+                        }
 
-                    [pscustomobject]@{
-                        Id         = "$($run.id) attempt $attempt"
-                        StartedAt  = $record.Body.run_started_at
-                        System     = $system
-                        CodeHash   = $rows.Count -gt 0 ? $rows[0].codeHash : $commitHash
-                        IsFinished = $record.Body.status -eq 'completed'
-                        Operations = @($rows | ForEach-Object {
-                                [pscustomobject]@{
-                                    Operation        = $_.operation
-                                    IsSupported      = $_.supported -eq 'yes'
-                                    LibraryMean      = $_.libraryMeanNs ? [double]$_.libraryMeanNs : 0
-                                    MicrosoftMean    = $_.microsoftMeanNs ? [double]$_.microsoftMeanNs : 0
-                                    ControlRatio     = $_.controlRatio ? [double]$_.controlRatio : $null
-                                    MicrosoftVersion = $_.microsoftVersion
-                                }
-                            })
+                        [pscustomobject]@{
+                            Id           = "$($run.id) attempt $attempt"
+                            StartedAt    = $record.Body.run_started_at
+                            System       = $system
+                            CodeHash     = $commitHash
+                            ReportedHash = @($rows | ForEach-Object { $_.codeHash } | Sort-Object -Unique)
+                            IsFinished   = $record.Body.status -eq 'completed'
+                            Operations   = @($rows | ForEach-Object {
+                                    $row = $_
+                                    [pscustomobject]@{
+                                        Operation        = $row.operation
+                                        Supported        = $row.supported
+                                        LibraryMean      = ConvertTo-Measurement -Text $row.libraryMeanNs
+                                        MicrosoftMean    = ConvertTo-Measurement -Text $row.microsoftMeanNs
+                                        ControlRatio     = ConvertTo-Measurement -Text $row.controlRatio
+                                        MicrosoftVersion = $row.microsoftVersion
+                                        Unreadable       = @($numberColumns | Where-Object {
+                                                $row.$_ -and $null -eq (ConvertTo-Measurement -Text $row.$_)
+                                            })
+                                    }
+                                })
+                        }
                     }
+                    catch { if ($isReleaseCode) { throw } }
                 }
             }
         }
@@ -479,11 +530,14 @@ BeforeAll {
         $versions = [xml](Get-CommitFile -Path 'Directory.Packages.props')
         $usedVersion = $versions.SelectSingleNode("//PackageVersion[@Include='Microsoft.IdentityModel.JsonWebTokens']").Version
 
-        $runs = @(Get-SpeedRun)
+        $runs = @(Get-SpeedRun -ReleaseHash $codeHash)
         $supported = @()
         foreach ($system in $systems) {
-            foreach ($run in $runs | Where-Object { $_.System -eq $system -and $_.CodeHash -eq $codeHash }) {
-                if (-not $run.IsFinished) { "Speed run $($run.Id) on $system is not finished." }
+            foreach ($run in $runs | Where-Object { $_.System -eq $system }) {
+                foreach ($hash in $run.ReportedHash | Where-Object { $_ -ne $run.CodeHash -and $codeHash -in $_, $run.CodeHash }) {
+                    "Speed run $($run.Id) on $system reports the code '$hash', and the code of its commit is '$($run.CodeHash)'."
+                }
+                if ($run.CodeHash -eq $codeHash -and -not $run.IsFinished) { "Speed run $($run.Id) on $system is not finished." }
             }
 
             $choice = Select-SpeedRun -Run $runs -CodeHash $codeHash -System $system
@@ -494,24 +548,35 @@ BeforeAll {
             }
 
             $id = "Speed run $($choice.Run.Id) on $system"
+            if ($choice.VoidCount -ge 3) { "$id came after $($choice.VoidCount) void runs. After 3 the release halts." }
+            foreach ($row in $choice.Run.Operations) {
+                if ($row.Operation -cnotin $limited + $recorded) { "$id has a line for the unknown operation '$($row.Operation)'." }
+                foreach ($column in $row.Unreadable) { "$id has no usable number in $column for '$($row.Operation)'." }
+            }
             foreach ($operation in $limited + $recorded) {
-                $row = $choice.Run.Operations | Where-Object { $_.Operation -ceq $operation }
-                if (-not $row) {
-                    "$id has no line for '$operation'."
+                $rows = @($choice.Run.Operations | Where-Object { $_.Operation -ceq $operation })
+                if ($rows.Count -ne 1) {
+                    "$id has $($rows.Count) lines for '$operation' and not 1."
                     continue
                 }
+                $row = $rows[0]
                 if ($row.MicrosoftVersion -ne $usedVersion) {
                     "$id measured '$operation' against version $($row.MicrosoftVersion) and not $usedVersion."
                 }
-                if (-not $row.IsSupported) {
-                    if ($operation -notlike '*ML-DSA*') { "$id says that '$operation' is not supported." }
+                if ($row.Supported -cne 'yes') {
+                    # Only ML-DSA may be missing from a system, and the report has to say so.
+                    if ($row.Supported -cne 'no' -or $operation -notlike '*ML-DSA*') { "$id says '$($row.Supported)' for the support of '$operation'." }
                     continue
                 }
 
                 $supported += $operation
-                if ($row.LibraryMean -le 0) { "$id has no mean time for '$operation'." }
+                if ($operation -cin $limited -and $null -eq $row.ControlRatio) { "$id has no control ratio for '$operation'." }
+                if ($null -eq $row.LibraryMean) { "$id has no mean time for '$operation'." }
                 elseif ($operation -cin $limited) {
-                    # Written so that a missing Microsoft time fails too.
+                    if ($null -eq $row.MicrosoftMean) {
+                        "$id has no mean time of Microsoft.IdentityModel for '$operation'."
+                        continue
+                    }
                     $ratio = $row.LibraryMean / $row.MicrosoftMean
                     if (-not ($ratio -le 1.10)) { "$id is at $($ratio.ToString('0.000')) for '$operation', over 1.10." }
                 }
@@ -615,18 +680,23 @@ BeforeAll {
         # Every direct dependency of the commit: NuGet and npm packages, and actions with the commit they are pinned to.
         foreach ($path in Get-CommitPath -Match '(\.csproj|\.props|\.targets)$') {
             $document = [xml](Get-CommitFile -Path $path)
-            foreach ($node in $document.SelectNodes('//PackageVersion|//GlobalPackageReference|//PackageReference[@Version]')) {
-                [pscustomobject]@{ Kind = 'NuGet'; Name = $node.GetAttribute('Include'); Version = $node.GetAttribute('Version'); Pin = '' }
+            foreach ($node in $document.SelectNodes('//*') | Where-Object { $_.LocalName -in 'PackageVersion', 'GlobalPackageReference', 'PackageReference' }) {
+                # A version is an attribute or a child element. A PackageReference without one takes that of its PackageVersion.
+                $versions = @($node.SelectNodes('@*|*') | Where-Object { $_.LocalName -in 'Version', 'VersionOverride' } | ForEach-Object { ($_.Value ?? $_.InnerText).Trim() })
+                if ($versions.Count -eq 0 -and $node.LocalName -ne 'PackageReference') { $versions = @('') }
+                foreach ($version in $versions) {
+                    [pscustomobject]@{ Kind = 'NuGet'; Name = $node.GetAttribute('Include'); Version = $version; Pin = '' }
+                }
             }
         }
 
         foreach ($path in Get-CommitPath -Match '(^|/)package\.json$') {
             $project = Get-CommitFile -Path $path | ConvertFrom-Json -AsHashtable
             $lock = Get-CommitFile -Path ($path -replace 'package\.json$', 'package-lock.json') | ConvertFrom-Json -AsHashtable
-            foreach ($group in 'dependencies', 'devDependencies') {
+            foreach ($group in 'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies') {
                 if (-not $project.Contains($group)) { continue }
                 foreach ($name in $project[$group].Keys) {
-                    [pscustomobject]@{ Kind = 'npm'; Name = $name; Version = $lock['packages']["node_modules/$name"]['version']; Pin = '' }
+                    [pscustomobject]@{ Kind = 'npm'; Name = $name; Version = ${lock}?['packages']?["node_modules/$name"]?['version']; Pin = '' }
                 }
             }
         }
@@ -640,6 +710,118 @@ BeforeAll {
             }
         }
         $actions | Sort-Object -Property Name, Version, Pin -Unique
+    }
+
+    function Get-BuildSettingProblem {
+        # Each setting of the commit that touches analysis, warnings or the severity of a rule has to be approved here.
+        # A setting that needs to change is added here first, so that a person has looked at it.
+        $touches = 'Analy|Warn|Rule|Severity|Suppress|Diagnos|CodeStyle|CodeQuality|Documentation|EditorConfig|ResponseFile|' +
+            'CompilerArg|^Csc|^Features$|^EnableDefault\w*Items$|^Import|^Sdk$|^UsingTask$'
+        $approved = [ordered]@{
+            'AnalysisLevel'                                                                     = '11\.0'
+            'AnalysisMode'                                                                      = 'Recommended|All'
+            'AnalysisModeSecurity'                                                              = 'All'
+            'EnableNETAnalyzers|RunAnalyzers|RunAnalyzersDuringBuild|EnforceCodeStyleInBuild'   = 'true'
+            'TreatWarningsAsErrors|CodeAnalysisTreatWarningsAsErrors|GenerateDocumentationFile' = 'true'
+            'WarningsAsErrors'                                                                  = '[\w;, $()]*'
+            # Only about how the build reads what an outside program prints.
+            'IgnoreStandardErrorWarningFormat'                                                  = 'true'
+            'Sdk'                                                                               = 'Microsoft\.NET\.Sdk(\.Razor|\.Web)?'
+            'Import'                                                                            = [regex]::Escape(
+                "`$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '`$(MSBuildThisFileDirectory)../'))")
+        }
+        foreach ($path in Get-CommitPath -Match '\.(\w*proj|projitems|props|targets|user)$') {
+            # An element without text, such as an Import, says what it does in its attributes. A task names the setting
+            # that it writes in PropertyName or ItemName.
+            foreach ($node in ([xml](Get-CommitFile -Path $path)).SelectNodes('//*|//@*') | Where-Object {
+                    $_.LocalName -match $touches -or ($_.LocalName -in 'PropertyName', 'ItemName' -and $_.Value -match $touches) }) {
+                # Value is the text of an attribute, and an element has none.
+                $value = ($node.Value ?? $node.InnerText).Trim()
+                if (-not $value) { $value = @($node.SelectNodes('@*') | Where-Object { $_.Name -notin 'Condition', 'Label' } | ForEach-Object { $_.Value }) -join ' ' }
+                $isApproved = @($approved.Keys | Where-Object { $node.LocalName -match "^($_)$" -and $value -match "^($($approved[$_]))$" }).Count -gt 0
+                if (-not $isApproved) { "$path has the setting $($node.LocalName) with '$value', which is not approved." }
+            }
+        }
+
+        # Style options may have any value, because the severity of their rule is a setting of its own.
+        $styleOption = '^((csharp|dotnet_(style|sort|separate|naming))_\S+|root|charset|indent_style|indent_size|tab_width|' +
+            'end_of_line|insert_final_newline|trim_trailing_whitespace|max_line_length)$'
+        foreach ($path in Get-CommitPath -Match '\.editorconfig$') {
+            $section = ''
+            foreach ($line in (Get-CommitFile -Path $path) -split "`n" -notmatch '^\s*([#;].*)?$') {
+                if ($line -match '^\s*\[(?<section>.*)\]\s*([#;].*)?$') {
+                    $section = $Matches.section
+                    continue
+                }
+                $isSetting = $line -match '^\s*(?<key>[\w.-]+)\s*[=:]\s*(?<value>.*?)\s*([#;].*)?$'
+                $key, $value = $isSetting ? $Matches.key, $Matches.value : '', ''
+                $isApproved = $key -match $styleOption -or
+                    ($key -match '^dotnet_(analyzer_)?diagnostic\.([\w-]+\.)?severity$' -and $value -in 'warning', 'error') -or
+                    "[$section] $key = $value" -ceq '[test/**/*Tests.cs] dotnet_diagnostic.CA1707.severity = none'
+                if (-not $isApproved) { "$path has the line '$($line.Trim())' under [$section], which is not approved." }
+            }
+        }
+
+        foreach ($path in Get-CommitPath -Match '\.(ruleset|globalconfig|rsp)$') { "$path is not approved." }
+
+        # Code may turn a rule off for one place, and never for a whole assembly or module.
+        foreach ($path in Get-CommitPath -Match '\.cs$') {
+            if ((Get-CommitFile -Path $path) -match '\[\s*(assembly|module)\s*:[^\]]*SuppressMessage') { "$path turns a rule off for a whole assembly or module." }
+        }
+    }
+
+    function Get-ProjectProperty {
+        # The values that a release build of a project in the copy of the commit really uses.
+        param([string]$Project, [string[]]$Name)
+
+        $arguments = @('msbuild', $Project, '-p:Configuration=Release') + ($Name | ForEach-Object { "-getProperty:$_" })
+        $evaluation = Invoke-Tool -Command 'dotnet' -Argument $arguments -Folder (Get-CommitCopy)
+        if ($evaluation.ExitCode -ne 0) { throw "$Project cannot be evaluated: $(Get-LastLine -Text $evaluation.Output)" }
+        ($evaluation.Output | ConvertFrom-Json).Properties
+    }
+
+    function Get-RenovateProblem {
+        # What renovate.json holds beyond the approved settings, and what it lacks. Each setting becomes one line, with
+        # its names in alphabetical order, and a rule or a manager is approved as a whole.
+        $lines = @(
+            $settings = Get-CommitFile -Path 'renovate.json' | ConvertFrom-Json -AsHashtable
+            if ($settings -isnot [Collections.IDictionary]) { 'no settings' }
+            else {
+                foreach ($name in $settings.Keys) {
+                    if (@($settings[$name]).Count -eq 0) { "${name}: nothing" }
+                    foreach ($item in $settings[$name]) {
+                        $text = $item -is [Collections.IDictionary] ?
+                            (($item.Keys | Where-Object { $_ -cne 'description' } | Sort-Object | ForEach-Object {
+                                    "$_=$(ConvertTo-Json -InputObject $item[$_] -Depth 20 -Compress)"
+                                }) -join ' ') :
+                            (ConvertTo-Json -InputObject $item -Depth 20 -Compress)
+                        "${name}: $text"
+                    }
+                }
+            }
+        )
+        $needed = [ordered]@{
+            'the schema'                          = '\$schema: "https://docs\.renovatebot\.com/renovate-schema\.json"'
+            'the base preset'                     = 'extends: "config:recommended"'
+            'pinned action digests'               = 'extends: "helpers:pinGitHubActionDigests(ToSemver)?"'
+            'grouping of Microsoft.IdentityModel' = 'packageRules: groupName="[\w. ]+" matchPackageNames=\["Microsoft\.IdentityModel\.\*{1,2}"\]'
+        }
+        $allowed = @(
+            'description: ".*"'
+            # The base preset leaves out the npm and Node files under test/. This brings them back.
+            'ignorePresets: ":ignoreModulesAndTests"'
+            # The .NET SDK stays below 12.
+            'packageRules: allowedVersions="<12" matchDatasources=\["dotnet-version"\]'
+            # The OpenBao download, which no built-in manager knows.
+            'customManagers: customType="regex" datasourceTemplate="github-releases" depNameTemplate="openbao/openbao"' +
+            '( extractVersionTemplate="[^"]*")? managerFilePatterns=\["[^"]*openbao[^"]*"\] matchStrings=\["([^"\\]|\\.)*"\]'
+        )
+        foreach ($line in $lines) {
+            if (@(@($needed.Values) + $allowed | Where-Object { $line -cmatch "^($_)$" }).Count -eq 0) { "renovate.json has a setting that is not approved: $line." }
+        }
+        foreach ($name in $needed.Keys) {
+            if (@($lines -cmatch "^($($needed[$name]))$").Count -eq 0) { "renovate.json lacks the setting for $name." }
+        }
     }
 
     function Read-Registry {
@@ -855,7 +1037,8 @@ Describe 'Release checks' {
     }
 
     It 'AC-53: the license duties are met' -Tag 'Repo' {
-        # The last commit before the rename. A file whose name it also holds comes from upstream.
+        # The last commit before the rename. A file comes from upstream when the history leads back to a file of that
+        # commit through renames and copies. In src/ and test/, a file whose name that commit also holds does too.
         $upstreamCommit = '040afc101f319145aef7279047d89ab12e590e58'
 
         $problems = @(
@@ -874,8 +1057,23 @@ Describe 'Release checks' {
             }
 
             $upstreamFiles = @(& git -C $root ls-tree -r --name-only $upstreamCommit | Where-Object { $_ -match '\.cs$' } | Split-Path -Leaf)
+            $moved = @()
             if ($upstreamFiles.Count -eq 0) { "This clone does not hold commit $upstreamCommit, so upstream files cannot be told apart." }
-            foreach ($path in Get-CommitPath -Match '^(src|test)/.+\.cs$' | Where-Object { (Split-Path -Path $_ -Leaf) -in $upstreamFiles }) {
+            else {
+                # First each step of the history, oldest first, and then the whole way at once.
+                $detect = '-c', 'core.quotepath=off'
+                # A file that shares 30% of its text with an upstream file comes from it, as when a file was split.
+                $find = '--find-renames=30%', '--find-copies=30%', '-l0', '--name-status'
+                $steps = @(Invoke-Git -Argument ($detect + 'log', '--reverse', '--topo-order', '-m', '--format=' + $find + "$upstreamCommit..$Sha"))
+                $steps += @(Invoke-Git -Argument ($detect + 'diff' + $find + $upstreamCommit, $Sha))
+                $origins = [Collections.Generic.HashSet[string]]::new([string[]]@(Invoke-Git -Argument ($detect + 'ls-tree', '-r', '--name-only', $upstreamCommit)))
+                $moved = foreach ($step in $steps -match '^[RC]\d+\t') {
+                    $from, $to = ($step -split "`t")[1, 2]
+                    if ($origins.Contains($from) -and $origins.Add($to)) { $to }
+                }
+            }
+            foreach ($path in Get-CommitPath -Match '\.cs$' | Where-Object {
+                    $_ -cin $moved -or ($_ -match '^(src|test)/' -and (Split-Path -Path $_ -Leaf) -in $upstreamFiles) }) {
                 if ((Get-CommitFile -Path $path) -cnotmatch '(?m)^// Modified by ValhallaTech: this file was changed from the original\.$') {
                     "$path lacks the change notice."
                 }
@@ -997,6 +1195,7 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
             # P: the moment the first package appeared on the feed.
             $firstPublished = $packageIds | ForEach-Object { (Get-FeedVersion -PackageId $_).Version } | Where-Object { $_ } |
                 ForEach-Object { $_.created_at } | Sort-Object | Select-Object -First 1
+            if ($publish -and $firstPublished -and $firstPublished -lt $publish.started_at) { 'The first package is older than the publish job.' }
 
             $records = [ordered]@{}
             $ciRun = Get-CiRun
@@ -1082,9 +1281,12 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
             foreach ($system in $systems) {
                 $result = Get-CiResult -System $system
                 $result.Problem
-                if ($result.Passed.Count -eq 0) { continue }
-
                 foreach ($name in $result.NotPassed) { "On $system this test did not pass: $name." }
+                if ($result.Passed.Count -eq 0) {
+                    "On $system no test passed."
+                    continue
+                }
+
                 $absent = @($needed | Where-Object { -not (Select-TestWithId -Name $result.Passed -Id $_) })
                 if ($absent.Count -gt 0) { "On $system no passed test names $($absent -join ', ')." }
 
@@ -1118,11 +1320,13 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
             foreach ($path in Get-CommitPath -Match '^samples/|^specs/net10-four-pillar-hardening\.md$') { "$path is still there." }
 
             $found = @(Get-CommitPath -Match $searchedWord | Where-Object { $_ -notlike 'specs/*' -and $_ -ne $ownPath })
-            $found += @(& git -C $root grep --ignore-case --files-with-matches $searchedWord $Sha -- . ':(exclude)specs' ":(exclude)$ownPath")
+            # git grep ends with 1 when it finds nothing.
+            $search = 'grep', '--ignore-case', '--files-with-matches', $searchedWord, $Sha, '--', '.', ':(exclude)specs', ":(exclude)$ownPath"
+            $found += @(Invoke-Git -Argument $search -GoodExitCode 0, 1)
             foreach ($path in $found | Sort-Object -Unique) { "$path holds the word $searchedWord." }
 
             if ((& git -C $root rev-parse --is-shallow-repository) -ne 'false') { 'This clone does not hold the whole history.' }
-            $commits = @(& git -C $root log --all --oneline -- $privateFile)
+            $commits = @(Invoke-Git -Argument 'log', '--all', '--oneline', '--', $privateFile)
             if ($commits.Count -gt 0) { "$($commits.Count) commits touch the private requirements file." }
 
             $restore = Invoke-Tool -Command 'dotnet' -Argument 'restore' -Folder (Get-CommitCopy)
@@ -1145,14 +1349,30 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
         # The statement has one table with the columns Algorithm, Operation, System, Supported (yes or no) and Tests.
         # Tests holds the full names of the tests as the result files show them, each between backticks.
         $algorithms = 'ES384', 'ES512', 'ML-DSA-65', 'ML-DSA-87', 'RS256', 'PS256', 'ECDH-ES+A256KW', 'A256GCM'
+        $operations = 'sign', 'check', 'encrypt', 'decrypt'
+        # What the library does with each algorithm, on both systems. Every other entry says no.
+        $signs = 'ES384', 'ES512', 'ML-DSA-65', 'ML-DSA-87'
+        $encrypts = 'ECDH-ES+A256KW', 'A256GCM'
+        $supported = @{ sign = $signs; check = $signs + 'RS256', 'PS256'; encrypt = $encrypts; decrypt = $encrypts }
 
         $problems = @(
             $entries = @{}
             $statement = Get-CommitFile -Path 'docs/algorithm-support.md'
             if (-not $statement) { 'There is no docs/algorithm-support.md.' }
-            foreach ($line in $statement -split "`n" | Where-Object { $_.TrimStart().StartsWith('|') }) {
-                $cells = @($line.Trim().Trim('|') -split '(?<!\\)\|' | ForEach-Object { $_.Trim() })
-                if ($cells.Count -ne 5 -or $cells[0] -eq 'Algorithm' -or $cells[0] -match '^:?-+:?$') { continue }
+            else {
+                # Every line with a | is a line of the table: first the header, then the separator, then the entries.
+                $header, $separator, $rows = $statement -split "`n" -match '(?<!\\)\|' | ForEach-Object { $_.Trim() -replace '^\||(?<!\\)\|$' }
+                if ("$header" -notmatch '^\s*Algorithm\s*\|\s*Operation\s*\|\s*System\s*\|\s*Supported\s*\|\s*Tests\s*$') { 'The first line of the table is not its header.' }
+                if ("$separator" -notmatch '^\s*:?-+:?\s*(\|\s*:?-+:?\s*){4}$') { 'The second line of the table is not its separator.' }
+            }
+            foreach ($line in $statement ? $rows : @()) {
+                $cells = @($line -split '(?<!\\)\|' | ForEach-Object { $_.Trim() })
+                $isEntry = $cells.Count -eq 5 -and $cells[0].Trim('`') -in $algorithms -and $cells[1] -in $operations -and
+                    $cells[2] -in $systems -and $cells[3] -in 'yes', 'no' -and $cells[4] -match '^`[^`]+`((\s|,|<br ?/?>)*`[^`]+`)*$'
+                if (-not $isEntry) {
+                    "The statement has a line that is no entry: '$line'."
+                    continue
+                }
 
                 $key = "$($cells[0].Trim('`')) $($cells[1]) on $($cells[2])".ToLowerInvariant()
                 if ($entries.Contains($key)) { "The statement has two entries for $key." }
@@ -1168,16 +1388,15 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
                 if (-not $statement) { continue }
 
                 foreach ($algorithm in $algorithms) {
-                    foreach ($operation in 'sign', 'check', 'encrypt', 'decrypt') {
+                    foreach ($operation in $operations) {
                         $key = "$algorithm $operation on $system".ToLowerInvariant()
                         $entry = $entries[$key]
                         if (-not $entry) {
                             "The statement has no entry for $key."
                             continue
                         }
-                        if ($entry.Supported -notin 'yes', 'no') { "The entry for $key says '$($entry.Supported)'." }
-                        if ($operation -eq 'sign' -and $algorithm -in 'RS256', 'PS256' -and $entry.Supported -ne 'no') { "The entry for $key must say no." }
-                        if ($entry.Tests.Count -eq 0) { "The entry for $key names no test." }
+                        $answer = $algorithm -in $supported[$operation] ? 'yes' : 'no'
+                        if ($entry.Supported -ne $answer) { "The entry for $key must say $answer." }
                         foreach ($name in $entry.Tests | Where-Object { $_ -cnotin $result.Passed }) {
                             "The entry for $key names a test that did not pass there: $name."
                         }
@@ -1226,22 +1445,23 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
     }
 
     It 'AC-63: a clean build means that analysis found nothing' -Tag 'Repo' {
-        # The settings that would turn a rule off for a whole project.
-        $offSwitches = @(
-            '<(EnableNETAnalyzers|RunAnalyzers|RunAnalyzersDuringBuild|GenerateDocumentationFile)>\s*false'
-            '<(AnalysisMode|AnalysisLevel)\w*>\s*([\d.]+-)?none'
-            '<(NoWarn|DisabledWarnings)>[^<]*\b((CS)?1591|CA5\d{3})\b'
-            'dotnet_diagnostic\.(CS1591|CA5\d{3})\.severity\s*=\s*(none|silent)'
-            'dotnet_analyzer_diagnostic\.(category-(security|documentation)\.)?severity\s*=\s*(none|silent)'
-            '<Rule\s+Id="(CS1591|CA5\d{3})"\s+Action="(None|Hidden)"'
-        ) -join '|'
+        # What each project has to end up with. The two warnings are the ones that the .NET SDK itself leaves out.
+        $needed = [ordered]@{
+            AnalysisLevel             = '11\.0'
+            AnalysisMode              = 'Recommended|All'
+            AnalysisModeSecurity      = 'All'
+            EnableNETAnalyzers        = 'true'
+            RunAnalyzers              = '(true)?'
+            RunAnalyzersDuringBuild   = '(true)?'
+            CodeAnalysisRuleSet       = ''
+            NoWarn                    = '1701;1702'
+            EnforceCodeStyleInBuild   = 'true'
+            GenerateDocumentationFile = 'true'
+            TreatWarningsAsErrors     = 'true'
+        }
 
         $problems = @(
-            foreach ($path in Get-CommitPath -Match '(\.csproj|\.props|\.targets|\.editorconfig|\.globalconfig|\.ruleset)$') {
-                foreach ($match in [regex]::Matches((Get-CommitFile -Path $path), $offSwitches, 'IgnoreCase')) {
-                    "$path turns analysis off with '$($match.Value)'."
-                }
-            }
+            Get-BuildSettingProblem
 
             $arguments = 'build', '-c', 'Release', '--no-incremental', '-tl:off'
             $release = Invoke-Tool -Command 'dotnet' -Argument $arguments -Folder (Get-CommitCopy)
@@ -1249,8 +1469,20 @@ Console.WriteLine(result.Identity?.FindFirst("sub")?.Value ?? $"refused: {result
                 "The release build is not clean (exit code $($release.ExitCode)): $(Get-LastLine -Text $release.Output)"
             }
 
-            $added = Join-Path -Path (Get-CommitCopy) -ChildPath 'src/ValhallaTech.Security.IdentityModel/AddedByTheCheck.cs'
-            Set-Content -LiteralPath $added -Value @'
+            $packed = [ordered]@{}
+            foreach ($project in Get-CommitPath -Match '\.\w*proj$') {
+                $values = Get-ProjectProperty -Project $project -Name (@('IsPackable', 'PackageId') + $needed.Keys)
+                foreach ($name in $needed.Keys) {
+                    if ($values.$name -notmatch "^($($needed[$name]))$") { "$project ends up with $name '$($values.$name)', which is not approved." }
+                }
+                if ($values.IsPackable -ne 'false') { $packed[$project] = $values.PackageId }
+            }
+            foreach ($id in $packageIds | Where-Object { $_ -cnotin $packed.Values }) { "No project makes the package $id." }
+
+            # One project at a time, because a project is not built when one that it needs has an error.
+            foreach ($project in $packed.Keys) {
+                $added = Join-Path -Path (Get-CommitCopy) -ChildPath (Split-Path -Path $project) -AdditionalChildPath 'AddedByTheCheck.cs'
+                Set-Content -LiteralPath $added -Value @'
 namespace ValhallaTech.Security.IdentityModel;
 
 /// <summary>Added to a copy of the release, to show that analysis reports it.</summary>
@@ -1262,10 +1494,13 @@ public static class AddedByTheCheck
     }
 }
 '@
-            try { $changed = Invoke-Tool -Command 'dotnet' -Argument $arguments -Folder (Get-CommitCopy) }
-            finally { Remove-Item -LiteralPath $added }
-            foreach ($rule in 'CA5351', 'CS1591') {
-                if ($changed.Output -cnotmatch "\b$rule\b") { "The build of the changed copy does not report $rule." }
+                $changedArguments = @('build', $project) + ($arguments | Select-Object -Skip 1)
+                try { $changed = Invoke-Tool -Command 'dotnet' -Argument $changedArguments -Folder (Get-CommitCopy) }
+                finally { Remove-Item -LiteralPath $added }
+                foreach ($rule in 'CA5351', 'CS1591') {
+                    $report = "AddedByTheCheck\.cs\([^\n]*\b$rule\b[^\n]*[\\/]$([regex]::Escape((Split-Path -Path $project -Leaf)))\b"
+                    if ($changed.Output -cnotmatch $report) { "The build of $project with the added class does not report $rule." }
+                }
             }
         )
 
@@ -1285,7 +1520,12 @@ public static class AddedByTheCheck
             $advisories = [regex]::Matches($audit.Output, '"severity"\s*:\s*"(High|Critical)"', 'IgnoreCase').Count
             if ($advisories -gt 0) { "NuGet reports $advisories High or Critical advisories." }
 
-            foreach ($path in Get-CommitPath -Match '(^|/)package-lock\.json$') {
+            foreach ($project in Get-CommitPath -Match '(^|/)package\.json$') {
+                $path = $project -replace 'package\.json$', 'package-lock.json'
+                if (@(Get-CommitPath) -cnotcontains $path) {
+                    "$project has no package-lock.json."
+                    continue
+                }
                 $folder = Join-Path -Path (Get-CommitCopy) -ChildPath (Split-Path -Path $path)
                 $npmAudit = Invoke-Tool -Command 'npm' -Argument 'audit', '--json', '--package-lock-only' -Folder $folder
                 $counts = [regex]::Match($npmAudit.Output, '"vulnerabilities"\s*:\s*\{[^{}]*"high"\s*:\s*(\d+)[^{}]*"critical"\s*:\s*(\d+)')
@@ -1294,7 +1534,7 @@ public static class AddedByTheCheck
             }
 
             $dependencies = @(Get-DirectDependency)
-            foreach ($kind in 'NuGet', 'action') {
+            foreach ($kind in 'NuGet', 'npm', 'action') {
                 if ($kind -notin @($dependencies | ForEach-Object { $_.Kind })) { "No $kind dependency was found, so none was checked." }
             }
             foreach ($dependency in $dependencies) {
@@ -1327,11 +1567,18 @@ public static class AddedByTheCheck
             $opened = @(Get-GitHubList -Path "repos/$repository/issues?state=all&creator=renovate%5Bbot%5D")
             if ($opened.Count -eq 0) { 'Renovate has opened no issue or pull request yet.' }
 
+            # A dependency that the settings leave out is not covered, so only settings that leave out nothing are approved.
+            if (-not (Get-CommitFile -Path 'renovate.json')) { 'There is no renovate.json, so what Renovate leaves out is unknown.' }
+            else { Get-RenovateProblem }
+
+            $dependencies = @(Get-DirectDependency)
+            if ($dependencies.Count -eq 0) { 'No direct dependency was found, so none was checked.' }
+
             $dashboard = $opened | Where-Object { $_.state -eq 'open' -and $_.title -eq 'Dependency Dashboard' } | Select-Object -First 1
             if (-not $dashboard) { 'There is no open Dependency Dashboard issue, so what Renovate covers is unknown.' }
             else {
                 $covered = $dashboard.body
-                foreach ($dependency in Get-DirectDependency) {
+                foreach ($dependency in $dependencies) {
                     # The dashboard lists each one between backticks, with its version after the name.
                     if ($covered -notmatch "``$([regex]::Escape($dependency.Name))[ @``]") {
                         "Renovate does not cover $($dependency.Kind) $($dependency.Name)."
@@ -1352,6 +1599,9 @@ public static class AddedByTheCheck
 
     It 'AC-66: the security policy names only the private channel' -Tag 'Gate' {
         $problems = @(
+            # GitHub shows a policy in .github before the one in the root folder, so there must be none.
+            $other = Get-GitHub -Path "repos/$repository/contents/.github/SECURITY.md"
+            if ($other.Status -ne 404) { "The default branch must not hold .github/SECURITY.md (GitHub answered $($other.Status))." }
             $answer = Get-GitHub -Path "repos/$repository/contents/SECURITY.md"
             if ($answer.Status -ne 200) { "SECURITY.md on the default branch cannot be read (GitHub answered $($answer.Status))." }
             else {
@@ -1380,6 +1630,28 @@ public static class AddedByTheCheck
         # - class: the name of its class, without the namespace, for a unit test
         # - whenAdded: failed-assertion, failed-otherwise, not-compiled or passed, at the commit that added the test
         # - atRelease: passed or anything else, at the commit under test
+        #
+        # The specification gives each chain in sections 3.4 and 3.7: the item that adds its tests, its criteria and its
+        # unit tests. A guard may pass when it is added. WholeGuard is a criterion with nothing but guards, and of any
+        # other criterion at least one test has to fail first.
+        $specified = [ordered]@{
+            A = @{
+                Item = 'WI-6'; Criterion = @(1..17) + @(26..30) + 61; Guard = 14, 17, 61; WholeGuard = 17
+                Unit = 'TokenFormCheckTests', 'JwkReaderTests', 'LifetimeRuleTests', 'ChallengeWriterTests'
+            }
+            B = @{
+                Item = 'WI-10'; Criterion = @(4, 13) + @(18..28); Guard = @(); WholeGuard = @()
+                Unit = 'P384PointTests', 'ConcatKdfTests', 'EncryptedTokenReaderTests'
+            }
+            C = @{ Item = 'WI-12'; Criterion = 34..37; Guard = 37; WholeGuard = 37; Unit = 'IssuerKeyScheduleTests' }
+            D = @{ Item = 'WI-15'; Criterion = 26, 27, 31, 32, 33; Guard = @(); WholeGuard = @(); Unit = 'OpenBaoAnswerTests' }
+            E = @{
+                Item = 'WI-18'; Criterion = @(8) + @(38..46); Guard = 38; WholeGuard = 38
+                Unit = 'DPoPProofStepTests', 'ProofAgeTests', 'SingleCopyProofRecordTests'
+            }
+            F = @{ Item = 'WI-21'; Criterion = 48..51; Guard = 49, 50; WholeGuard = @(); Unit = 'PasswordRuleSetTests' }
+            G = @{ Item = 'WI-24'; Criterion = 47, 54, 55, 57, 65, 66, 67; Guard = 65, 66; WholeGuard = @(); Unit = @() }
+        }
         $reportPath = Join-Path -Path $tempRoot -ChildPath 'test-first.json'
         $script = Join-Path -Path $root -ChildPath 'build/Test-TestFirst.ps1'
 
@@ -1390,34 +1662,59 @@ public static class AddedByTheCheck
             if (-not (Test-Path -LiteralPath $reportPath)) { 'Test-TestFirst.ps1 wrote no report.' }
             else {
                 $reported = @((Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json).chains)
-                $plan = Get-Content -LiteralPath (Join-Path -Path $root -ChildPath 'build/test-first.json') -Raw | ConvertFrom-Json
-                foreach ($chain in $plan.chains) {
-                    $entry = $reported | Where-Object { $_.chain -ceq $chain.chain }
-                    if (-not $entry) {
-                        "The report does not cover chain $($chain.chain)."
-                        continue
+                $planned = @((Get-Content -LiteralPath (Join-Path -Path $root -ChildPath 'build/test-first.json') -Raw | ConvertFrom-Json).chains)
+                $letters = $specified.Keys -join ', '
+                foreach ($list in @{ Name = 'build/test-first.json'; Chains = $planned }, @{ Name = 'The report'; Chains = $reported }) {
+                    $held = @($list.Chains | ForEach-Object { $_.chain } | Sort-Object) -join ', '
+                    if ($held -cne $letters) { "$($list.Name) holds the chains '$held' and not '$letters'." }
+                }
+
+                foreach ($letter in $specified.Keys) {
+                    $chain = $planned | Where-Object { $_.chain -ceq $letter } | Select-Object -First 1
+                    $entry = $reported | Where-Object { $_.chain -ceq $letter } | Select-Object -First 1
+                    if (-not $chain -or -not $entry) { continue }
+
+                    $want = $specified[$letter]
+                    $criteria = @($want.Criterion | ForEach-Object { "AC-$_" })
+                    $guards = @($want.Guard | ForEach-Object { "AC-$_" })
+                    $comparisons = [ordered]@{
+                        'tests commit' = "test($($want.Item)): Chain: $letter", "$($chain.testsCommit.subjectPrefix) $($chain.testsCommit.line)"
+                        'criteria'     = (@($criteria | Sort-Object) -join ' '), (@($chain.acceptance | Sort-Object) -join ' ')
+                        'unit tests'   = (@($want.Unit | Sort-Object) -join ' '), (@($chain.unitTestClasses | Sort-Object) -join ' ')
+                    }
+                    foreach ($part in $comparisons.Keys) {
+                        $expected, $have = $comparisons[$part]
+                        if ($have -cne $expected) { "The plan gives chain $letter the $part '$have' and not '$expected'." }
+                    }
+                    foreach ($guard in $chain.guards | Where-Object { $_.criterion -cnotin $guards }) {
+                        "The plan gives chain $letter a guard for $($guard.criterion)."
                     }
 
                     $tests = @($entry.tests)
                     $acceptance = @($tests | Where-Object { $_.kind -eq 'acceptance' } | ForEach-Object { $_.name })
-                    foreach ($id in $chain.acceptance | Where-Object { -not (Select-TestWithId -Name $acceptance -Id $_) }) {
-                        "Chain $($chain.chain) has no test for $id."
+                    $failedFirst = @($tests | Where-Object { $_.kind -eq 'acceptance' -and $_.whenAdded -eq 'failed-assertion' } | ForEach-Object { $_.name })
+                    foreach ($id in $criteria) {
+                        $isWholeGuard = $id -cin @($want.WholeGuard | ForEach-Object { "AC-$_" })
+                        if (-not (Select-TestWithId -Name $acceptance -Id $id)) { "Chain $letter has no test for $id." }
+                        elseif (-not $isWholeGuard -and -not (Select-TestWithId -Name $failedFirst -Id $id)) { "Chain $letter has no test for $id that failed first." }
                     }
-                    foreach ($class in $chain.unitTestClasses) {
+                    foreach ($class in $want.Unit) {
                         $first = @($tests | Where-Object { $_.kind -eq 'unit' -and $_.class -ceq $class -and $_.whenAdded -eq 'failed-assertion' })
-                        if ($first.Count -eq 0) { "Chain $($chain.chain) has no test in $class that failed first." }
+                        if ($first.Count -eq 0) { "Chain $letter has no test in $class that failed first." }
                     }
 
                     foreach ($test in $tests) {
-                        $isGuard = $test.whenAdded -eq 'passed' -and
-                            @($chain.guards | Where-Object { $_.name -and $test.name -clike $_.name }).Count -gt 0
+                        $isGuard = $test.whenAdded -eq 'passed' -and $test.kind -eq 'acceptance' -and @($chain.guards | Where-Object {
+                                $_.criterion -cin $guards -and $_.name -and $test.name -clike $_.name -and
+                                (Select-TestWithId -Name $test.name -Id $_.criterion)
+                            }).Count -gt 0
                         if ($test.whenAdded -ne 'failed-assertion' -and -not $isGuard) {
-                            "Chain $($chain.chain): '$($test.name)' was '$($test.whenAdded)' when it was added."
+                            "Chain ${letter}: '$($test.name)' was '$($test.whenAdded)' when it was added."
                         }
                         # Chain G is this file. Its results at the commit under test are those of this run and of the
                         # run after publishing, and this test cannot wait for either of them.
-                        if ($chain.chain -cne 'G' -and $test.atRelease -ne 'passed') {
-                            "Chain $($chain.chain): '$($test.name)' is '$($test.atRelease)' at the commit."
+                        if ($letter -cne 'G' -and $test.atRelease -ne 'passed') {
+                            "Chain ${letter}: '$($test.name)' is '$($test.atRelease)' at the commit."
                         }
                     }
                 }
