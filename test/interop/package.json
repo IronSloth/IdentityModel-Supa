@@ -1,0 +1,16 @@
+{
+  "name": "jose-interop",
+  "private": true,
+  "description": "Exchanges tokens with panva/jose and panva/dpop for the .NET integration tests.",
+  "scripts": {
+    "test": "vitest run --coverage"
+  },
+  "dependencies": {
+    "dpop": "2.2.0",
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "5.1.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -8,4 +8,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Packing turns this into a dependency on the core package, with the version that both share. -->
+    <ProjectReference Include="../ValhallaTech.Security.IdentityModel/ValhallaTech.Security.IdentityModel.csproj" />
+  </ItemGroup>
 </Project>

@@ -12,6 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The checks of a package's public members are the same for both packages. -->
+    <Compile Include="../ValhallaTech.Security.IdentityModel.Tests/Surface/*.cs" LinkBase="Surface" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../src/ValhallaTech.Security.IdentityModel.AspNetCore/ValhallaTech.Security.IdentityModel.AspNetCore.csproj" />
   </ItemGroup>
 </Project>

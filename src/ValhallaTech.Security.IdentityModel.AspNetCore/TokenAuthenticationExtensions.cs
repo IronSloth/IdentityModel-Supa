@@ -1,0 +1,68 @@
+using System;
+using System.Linq;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ValhallaTech.Security.IdentityModel.AspNetCore;
+
+/// <summary>Sets up an API to accept house tokens.</summary>
+public static class TokenAuthenticationExtensions
+{
+    /// <summary>
+    /// Registers the <c>Bearer</c> scheme, with every token check on, and adds authorization. Call it once. The app does not
+    /// start when a setting is missing or not allowed, and the error names the setting.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>Bearer</c> is the default scheme, unless the app chooses another one. <c>AddIdentity</c> chooses its cookie
+    /// scheme, whether it is called before or after this method. In such an app, name the scheme on each API endpoint, for
+    /// example with <c>[Authorize(AuthenticationSchemes = "Bearer")]</c>.
+    /// </para>
+    /// <para>
+    /// The signed-in user has the token's claims, with their names as they are in the token. <c>Identity.Name</c> reads the
+    /// claim <see cref="ClaimTypes.Name"/>, and <c>[Authorize(Roles = "…")]</c> reads the claims
+    /// <see cref="ClaimTypes.Role"/>. Both names are long addresses, so claims named <c>name</c>, <c>role</c> or
+    /// <c>roles</c> are not read there. Use a policy with <c>RequireClaim("role", "…")</c> for those.
+    /// </para>
+    /// <para>
+    /// The sign-in ends at the token's <c>exp</c>. Times come from the <see cref="TimeProvider"/> in
+    /// <paramref name="services"/>, or from the system clock when there is none.
+    /// </para>
+    /// </remarks>
+    /// <param name="services">The app's services. Must not be null.</param>
+    /// <param name="configure">Sets the issuer, the audience and any other setting. Must not be null.</param>
+    /// <returns>The builder, for adding other schemes. Never null.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="services"/> or <paramref name="configure"/> is null.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">It was already called for these services.</exception>
+    public static AuthenticationBuilder AddHouseTokenAuthentication(
+        this IServiceCollection services,
+        Action<TokenAuthenticationOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configure);
+        if (services.Any(service => service.ServiceType == typeof(TokenAuthenticationHandler)))
+        {
+            throw new InvalidOperationException($"{nameof(AddHouseTokenAuthentication)} was already called. Call it once.");
+        }
+
+        // The validator is built before the app starts to listen, so a wrong setting stops the start.
+        services.AddOptions<TokenSchemeOptions>(TokenAuthenticationHandler.BearerScheme)
+            .Configure<IServiceProvider>((scheme, provider) =>
+            {
+                var settings = new TokenAuthenticationOptions();
+                configure(settings);
+                scheme.Validator = new TokenValidator(settings, provider.GetService<TimeProvider>());
+            })
+            .ValidateOnStart();
+
+        services.AddAuthorization();
+        return services
+            .AddAuthentication(TokenAuthenticationHandler.BearerScheme)
+            .AddScheme<TokenSchemeOptions, TokenAuthenticationHandler>(
+                TokenAuthenticationHandler.BearerScheme,
+                configureOptions: null);
+    }
+}

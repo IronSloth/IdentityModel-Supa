@@ -8,7 +8,12 @@
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
     <PackageReference Include="coverlet.MTP" />
+    <!-- Only for AC-16, which tries to change JwtBearerOptions. No package of the library may use it. -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <!-- JwtBearer asks for an older version. All Microsoft.IdentityModel packages must have the same one. -->
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
     <PackageReference Include="Moq" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
@@ -25,4 +30,33 @@
       <TypeFullName>ValhallaTech.Security.IdentityModel.IntegrationTests.TestResultsDirectory</TypeFullName>
     </TestingPlatformBuilderHook>
   </ItemGroup>
+
+  <PropertyGroup>
+    <InteropDirectory>$(MSBuildThisFileDirectory)../interop/</InteropDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Tells the tests where the Node helper is. -->
+    <AssemblyMetadata Include="InteropDirectory" Value="$([System.IO.Path]::GetFullPath('$(InteropDirectory)'))" />
+  </ItemGroup>
+
+  <!-- Installs the packages of the Node helper. npm writes the output file last, so a failed install runs again. -->
+  <Target Name="InstallInteropPackages"
+          BeforeTargets="BeforeBuild"
+          Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="$(InteropDirectory)package.json;$(InteropDirectory)package-lock.json"
+          Outputs="$(InteropDirectory)node_modules/.package-lock.json">
+    <Exec Command="node --version &amp;&amp; npm --version"
+          IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="NodeExitCode" />
+    </Exec>
+    <Error Condition="'$(NodeExitCode)' != '0'"
+           Text="The integration tests need Node.js and npm, and could not run them. Install the Node.js version named in test/interop/.node-version, and put it on the PATH." />
+    <Exec Command="npm ci --ignore-scripts"
+          WorkingDirectory="$(InteropDirectory)"
+          IgnoreStandardErrorWarningFormat="true" />
+  </Target>
 </Project>
