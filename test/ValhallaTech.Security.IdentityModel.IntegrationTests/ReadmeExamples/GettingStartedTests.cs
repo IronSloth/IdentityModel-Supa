@@ -43,6 +43,7 @@ public class GettingStartedTests
     public static IEnumerable<TheoryDataRow<string?, string?>> RefusedClients =>
     [
         Row("a wrong secret", ClientId, "wrong"),
+        Row("a wrong secret of the right length", ClientId, new string('0', 64)),
         Row("an empty secret", ClientId, string.Empty),
         Row("no secret", ClientId, null),
         Row("the ID of another client", "other", RightSecret),
@@ -210,14 +211,15 @@ public class GettingStartedTests
         using var signingKey = SigningKey.FromECDsa(privateKey);
         var creator = new TokenCreator(new TokenCreatorOptions { Issuer = issuer, SigningKey = signingKey });
 
-        // Anyone may read the public part of the key. The private part never leaves this app.
-        string publicKeys = await TokenKey.ExportPublicKeySetAsync([signingKey]);
-
         WebApplication app = builder.Build();
 
         // The API looks here for the address of the keys, and then reads the keys.
         app.MapGet("/.well-known/openid-configuration", () => new { issuer, jwks_uri = $"{issuer}/keys" });
-        app.MapGet("/keys", () => Results.Text(publicKeys, "application/json"));
+
+        // Anyone may read the public part of the key. The private part never leaves this app. Each request makes the key
+        // set again, so a key that you move to OpenBao can change there without a restart of this app.
+        app.MapGet("/keys", async (CancellationToken ct) =>
+            Results.Text(await TokenKey.ExportPublicKeySetAsync([signingKey], ct), "application/json"));
 
         // Only the client that knows the secret gets a token, and the token names that client. It lasts 10 minutes.
         app.MapPost("/token", async (HttpRequest request, HttpResponse response, CancellationToken ct) =>

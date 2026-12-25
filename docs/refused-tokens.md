@@ -51,6 +51,7 @@ Look at the `WWW-Authenticate` header of the answer. When it has no `error`, the
 | Message | What it means | What to do |
 | --- | --- | --- |
 | `The request has more than one Authorization header.` | The caller or a proxy added a second one | Send exactly one |
+| `The token is too long.` | The token has more characters than the library reads | Make the token smaller at the issuer, for example with fewer claims |
 | `The token does not have 3 or 5 parts.` | The text is empty, cut off, or not a JSON Web Token | Send the whole token. If the issuer gives short tokens without dots, ask it for JSON Web Tokens for this API. |
 | `The token holds a character that is not allowed in the compact form.` | Often a space, quotation marks, or the word `Bearer` twice | Send the token exactly as the issuer gave it |
 | `The token's header is not one JSON object in which every name is there once.` | The token was changed, or the issuer writes a name twice | Send the token unchanged. If it is unchanged, fix the issuer. |
@@ -72,7 +73,8 @@ Look at the `WWW-Authenticate` header of the answer. When it has no `error`, the
 | Message | What it means | What to do |
 | --- | --- | --- |
 | `The token's signature is wrong.` | The token was changed, or another key with the same key ID signed it | Send the token unchanged. At the issuer, give each new key its own key ID. |
-| `The token's alg is not the algorithm of its key.` | The header names another algorithm than the key has | Fix the issuer, so that `alg` and the key fit |
+| `The token's alg is not the algorithm of its key.` | The header names another algorithm than the one that counts for its key | For an outside provider, name the algorithm that it signs with in `OutsideProvider`. For your own issuer, make `alg` and the key fit. |
+| `The token is not valid.` | A check failed that has no message of its own | Get a new token. If new ones are refused too, compare the issuer's settings with yours. |
 
 ## The issuer's keys
 
@@ -84,7 +86,7 @@ A token names its key in `kid`, in its header. The library looks for that key am
 - Two reads of one issuer start at least 5 minutes apart. This also holds after a failed read.
 - Keys count for up to 60 minutes after the last good read.
 
-So after you fix something at the issuer, wait 5 minutes, or restart the API. [Keys of an issuer](../src/ValhallaTech.Security.IdentityModel/README.md#keys-of-an-issuer) has the details, and the safe order in which to change a key.
+So after you add or correct a key at the issuer, wait 5 minutes, or restart the API. A key that must no longer count needs the restart, or up to 60 minutes. [Keys of an issuer](../src/ValhallaTech.Security.IdentityModel/README.md#keys-of-an-issuer) has the details, and the safe order in which to change a key.
 
 ### The keys could not be read
 
@@ -113,14 +115,14 @@ The reason is `The token's kid names no key of its issuer.` The key that the tok
 | The key is new, and the last read was less than 5 minutes ago | Wait 5 minutes. Next time, publish a new key 60 minutes before you sign with it. |
 | The key is not in the published key set | Publish it at the issuer |
 | Your app gives the keys itself, in `IssuerKeys` or `Keys` | Add the new public key, and restart the app |
-| The key is for another algorithm, such as `ES256` | Sign with `ES384` at the issuer. For `ES512`, `ML-DSA` or an RSA provider, see [Named choices](../src/ValhallaTech.Security.IdentityModel/README.md#named-choices). |
+| The key is for another algorithm, such as `ES256` | For an outside provider, name the algorithm that it signs with in `OutsideProvider`. Sign with `ES384` at the issuer. For `ES512`, `ML-DSA` or an RSA provider, see [Named choices](../src/ValhallaTech.Security.IdentityModel/README.md#named-choices). |
 | The key is for `ML-DSA`, and the API's system does not support it | Use a system that does. See [Algorithm support](algorithm-support.md#systems). |
 | The RSA key of an outside provider has fewer than 3072 bits | The provider must use a longer key |
 | The key's `use` or `key_ops` do not allow checking signatures | Correct them at the issuer, for example with `use` set to `sig` |
 | Two keys in the set have the same key ID | Give each key its own ID |
 | The published key holds its private part | Replace the key pair, as described below |
 
-**A private part in the key set.** The library never uses such a key, because its private part is no longer secret. Make a new key pair at the issuer, publish only its public part, and take the old key out. Do not go on with the old pair. This library's `ExportPublicJwkAsync` and `TokenKey.ExportPublicKeySetAsync` never give out a private part.
+**A private part in the key set.** The library never uses such a key, because its private part is no longer secret. Make a new key pair at the issuer, publish only its public part, and take the old key out. Do not go on with the old pair. This library's `ExportPublicJwkAsync` and `TokenKey.ExportPublicKeySetAsync` never give out a private part. Then restart every API that trusts this issuer. Without a restart, an API can accept the old key for up to 60 minutes.
 
 ## Encrypted tokens
 
@@ -148,6 +150,12 @@ The API checks the token first, and then the proof.
 | `The request does not have exactly one DPoP header.` | The proof is missing, or is there twice | Send one proof in the `DPoP` header |
 | `The form of the DPoP proof is wrong. <reason>` | The proof is no good JSON Web Token | Look the reason up in [Its form](#its-form) |
 | `The DPoP proof is too old.` | The proof is over 60 seconds old | Make a new proof for each request, and correct the clocks |
+| `The app changed CryptoProviderFactory after it started, so no DPoP proof counts.` | Code replaced the default factory, or gave it a custom crypto provider, after startup | Remove that change from the app |
+| `The request has no address that a DPoP proof can name.` | The API cannot make an address from the request's scheme, host and path | Send a correct `Host` header, and check the path. See the characters to avoid in [Call an API that requires DPoP](../src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#call-an-api-that-requires-dpop). |
+| `The DPoP proof's jwk is not only a public key.` | The `jwk` in the proof's header holds a private member | Put only the public key in the proof. Replace the key pair, because its private part was sent. |
+| `The DPoP proof's iat is not a whole number.` | The caller wrote a fraction | Write `iat` in whole seconds |
+| `The DPoP proof has an exp or an nbf that is no time in whole seconds.` | The caller wrote a fraction, or a number that is no date | Write them in whole seconds, or leave them out |
+| `The DPoP proof's exp has passed, or its nbf lies ahead.` | The proof has ended, or is not valid yet | Make a new proof for each request, and correct the clocks |
 | `The DPoP proof was used before.` | Each proof counts once | Make a new proof for each request, also when you try again |
 | `The DPoP proof's htu does not have the path that the server reads in the request.` | The path was changed or encoded in another way | See [Behind a proxy](../src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#behind-a-proxy), and the characters to avoid in [Call an API that requires DPoP](../src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#call-an-api-that-requires-dpop). |
 

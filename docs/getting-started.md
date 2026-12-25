@@ -2,7 +2,7 @@
 
 You build two small web apps: an issuer that makes tokens, and an API that accepts them. You run both on your own machine and call the API with a token.
 
-You need .NET 11.0.1 or later, PowerShell 7, and the package feed set up as [Set up the feed](../README.md#set-up-the-feed) says. Make one folder for both apps, and save `nuget.config` in it.
+You need .NET 11.0.1 or later, PowerShell 7.4 or later, and the package feed set up as [Set up the feed](../README.md#set-up-the-feed) says. Make one folder for both apps, and save `nuget.config` in it.
 
 ## Table of Contents
 
@@ -41,14 +41,15 @@ privateKey.ImportFromPem(Required("Tokens:SigningKey"));
 using var signingKey = SigningKey.FromECDsa(privateKey);
 var creator = new TokenCreator(new TokenCreatorOptions { Issuer = issuer, SigningKey = signingKey });
 
-// Anyone may read the public part of the key. The private part never leaves this app.
-string publicKeys = await TokenKey.ExportPublicKeySetAsync([signingKey]);
-
 WebApplication app = builder.Build();
 
 // The API looks here for the address of the keys, and then reads the keys.
 app.MapGet("/.well-known/openid-configuration", () => new { issuer, jwks_uri = $"{issuer}/keys" });
-app.MapGet("/keys", () => Results.Text(publicKeys, "application/json"));
+
+// Anyone may read the public part of the key. The private part never leaves this app. Each request makes the key
+// set again, so a key that you move to OpenBao can change there without a restart of this app.
+app.MapGet("/keys", async (CancellationToken ct) =>
+    Results.Text(await TokenKey.ExportPublicKeySetAsync([signingKey], ct), "application/json"));
 
 // Only the client that knows the secret gets a token, and the token names that client. It lasts 10 minutes.
 app.MapPost("/token", async (HttpRequest request, HttpResponse response, CancellationToken ct) =>
@@ -185,6 +186,8 @@ You see `401`. The token lasts 10 minutes. If the API refuses a token that you e
 
 This issuer is for learning. It knows one client, and it signs in no users. For users, use an identity provider that is made for it.
 
-- **Keep the private key safe.** User secrets load only in Development. In production, keep the key in [OpenBao](../src/ValhallaTech.Security.IdentityModel/README.md#sign-with-a-key-in-openbao) or in a secret store.
-- **Limit how often `/token` can be called.**
+- **Keep the private key and the client secret safe.** User secrets load only in Development. In production, keep the key in [OpenBao](../src/ValhallaTech.Security.IdentityModel/README.md#sign-with-a-key-in-openbao) or in a secret store, and keep the client secret in a secret store. Never commit either one.
+- **Listen on `https` only.** The client sends its secret to `/token`.
+- **Limit how often `/token` and `/keys` can be called.**
+- **Make the key set for each request,** as `/keys` does here. Then a key that you change or take back in OpenBao also changes in the published set.
 - **Change keys in order.** Follow the order under [Keys of an issuer](../src/ValhallaTech.Security.IdentityModel/README.md#keys-of-an-issuer).

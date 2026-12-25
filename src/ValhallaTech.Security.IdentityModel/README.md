@@ -368,7 +368,8 @@ string token = await creator.CreateSignedAsync(new TokenDescription
     Subject = "user-1",
 });
 
-// Publish this at the issuer's jwks_uri. It holds the public part of each key version that still counts.
+// Publish this at the issuer's jwks_uri, and make it again for each request. It holds the public part of each key
+// version that still counts.
 string keySet = await TokenKey.ExportPublicKeySetAsync([signingKey]);
 ```
 
