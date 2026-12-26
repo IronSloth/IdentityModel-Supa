@@ -144,44 +144,10 @@ jobs:
       - name: Check the coverage of each package
         run: ./build/Test-Coverage.ps1 -Path TestResults/test-windows, TestResults/test-linux
 
-  # Makes the list of what each package brings in. The tool runs here and never in the job pack. That job takes the build
-  # output and these lists by the IDs of their uploads, so the lists are all that this job adds to a package. The job
-  # pack compares them with what NuGet resolved.
-  sbom:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      sbom: ${{ steps.sbom.outputs.artifact-id }}
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Make the SBOMs
-        run: ./build/New-Sbom.ps1
-
-      - name: Upload the SBOMs
-        id: sbom
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sbom
-          path: artifacts/sbom/*.cdx.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 90
-
   # A release publishes the files of the nuget-packages artifact. So it exists only for a commit whose tests passed on
   # both systems, it holds the assemblies that test-linux tested, and nothing here is compiled or comes from a cache.
   pack:
-    needs: [test-windows, test-linux, sbom]
+    needs: [test-windows, test-linux]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -199,8 +165,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      # Packing reads the package versions from the restore, and the check of the SBOMs compares them with it. The
-      # assemblies come from the next step.
+      # Packing reads the package versions from the restore, and so do the SBOMs. The assemblies come from the next step.
       - name: Restore
         run: dotnet restore
 
@@ -210,11 +175,9 @@ jobs:
           artifact-ids: ${{ needs.test-linux.outputs.build-output }}
           path: .
 
-      - name: Download the SBOMs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.sbom.outputs.sbom }}
-          path: artifacts/sbom
+      # Before packing, which puts these files into the packages.
+      - name: Write the SBOMs
+        run: ./build/New-Sbom.ps1
 
       - name: Pack
         run: dotnet pack -c Release --no-build -o artifacts/packages
@@ -222,7 +185,7 @@ jobs:
       - name: Check that the packages hold the tested assemblies
         run: ./build/Test-PackedAssembly.ps1 -PackagePath artifacts/packages -RecordPath tested-assemblies.csv
 
-      - name: Check that the two packages belong together and that their SBOMs list what NuGet resolved
+      - name: Check that the two packages belong together and that their SBOMs are right
         run: ./build/Test-ReleasePackage.ps1 -PackagePath artifacts/packages -Sha $env:GITHUB_SHA -SourcePath src
 
       - name: Upload the packages

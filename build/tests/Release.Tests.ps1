@@ -737,7 +737,7 @@ BeforeAll {
     }
 
     function Get-DirectDependency {
-        # Every direct dependency of the commit: NuGet and npm packages, .NET tools, and actions with the commit they are pinned to.
+        # Every direct dependency of the commit: NuGet and npm packages, and actions with the commit they are pinned to.
         foreach ($path in Get-CommitPath -Match '(\.csproj|\.props|\.targets)$') {
             $document = [xml](Get-CommitFile -Path $path)
             foreach ($node in $document.SelectNodes('//*') | Where-Object { $_.LocalName -in 'PackageVersion', 'GlobalPackageReference', 'PackageReference' }) {
@@ -747,16 +747,6 @@ BeforeAll {
                 foreach ($version in $versions) {
                     [pscustomobject]@{ Kind = 'NuGet'; Name = $node.GetAttribute('Include'); Version = $version; Pin = '' }
                 }
-            }
-        }
-
-        # A tool is a NuGet package too. Its own kind keeps it from standing in for the packages of the projects.
-        foreach ($path in Get-CommitPath -Match '(^|/)dotnet-tools\.json$') {
-            $tools = (Get-CommitFile -Path $path | ConvertFrom-Json -AsHashtable)['tools']
-            foreach ($name in $tools.Keys) {
-                # A tool that may roll forward can run on a .NET version that nobody chose, so it counts as not pinned.
-                $version = $tools[$name]['rollForward'] ? '' : $tools[$name]['version']
-                [pscustomobject]@{ Kind = 'NuGet tool'; Name = $name; Version = $version; Pin = '' }
             }
         }
 
@@ -908,7 +898,7 @@ BeforeAll {
 
         $isStable = { $_ -match '^\d+(\.\d+){1,3}$' }
         switch ($Dependency.Kind) {
-            { $_ -in 'NuGet', 'NuGet tool' } {
+            'NuGet' {
                 $index = Read-Registry -Address "https://api.nuget.org/v3/registration5-gz-semver2/$($Dependency.Name.ToLowerInvariant())/index.json"
                 $entries = foreach ($page in $index.items) {
                     # A long list keeps its pages at their own addresses.
@@ -921,9 +911,6 @@ BeforeAll {
                     Latest       = $listed | Where-Object $isStable | Sort-Object -Property { [version]$_ } | Select-Object -Last 1
                     License      = $used ? $used.licenseExpression : ''
                     IsDeprecated = $used -and $used.PSObject.Properties.Name -contains 'deprecation'
-                    # Severity 0 is Low and 1 is Moderate. Anything else counts as High or Critical.
-                    HasAdvisory  = $used -and $used.PSObject.Properties.Name -contains 'vulnerabilities' -and
-                        @($used.vulnerabilities | Where-Object { $_.severity -notin '0', '1' }).Count -gt 0
                 }
             }
             'npm' {
@@ -1634,8 +1621,6 @@ public static class AddedByTheCheck
                     continue
                 }
                 if ($state.IsDeprecated) { "$label is deprecated." }
-                # The NuGet audit above covers the packages of the projects, and not the tools.
-                if ($dependency.Kind -eq 'NuGet tool' -and $state.HasAdvisory) { "$label has a High or Critical advisory." }
                 if ($state.License -cnotin $osiLicenses) { "$label has the license '$($state.License)', which is not on the list." }
             }
         )
