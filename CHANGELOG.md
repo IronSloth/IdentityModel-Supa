@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each package holds an SBOM, a list of what it contains and needs: `sbom.cdx.json` at the root of the package, in CycloneDX JSON format. It lists the packages that the package brings in, direct and indirect, with their versions.
+
 ## [1.0.0] - 2026-12-25
 
 The first release under the ValhallaTech name. It starts from `ScottBrady.IdentityModel` 4.1.0 and `ScottBrady.IdentityModel.AspNetCore` 2.2.0. The entries below say what differs from those two packages.
