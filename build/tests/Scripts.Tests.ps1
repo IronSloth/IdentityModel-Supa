@@ -80,10 +80,12 @@ Describe 'Get-SpeedCodeHash' {
 
 Describe 'The files of a release' {
     # A stand-in for gh answers from Answers, by a part of the address, and the longest part that fits wins. An address
-    # without an answer does not exist. A stand-in for the feed gives the packages in the folder Published. Nothing here
-    # waits: a script that would sleep runs Later instead.
+    # without an answer does not exist. Files holds what GitHub gives as a file: a path, or the status that it answers with
+    # instead. A stand-in for the feed gives the packages in the folder Published. Nothing here waits: a script that would
+    # sleep runs Later instead.
     BeforeAll {
         . (Join-Path -Path $build -ChildPath 'Compare-PublishedPackage.ps1')
+        . (Join-Path -Path $build -ChildPath 'Save-JobArtifact.ps1')
         $script:sha = 'a' * 40
         $script:newer = 'c' * 40
         $script:names = 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore'
@@ -96,11 +98,6 @@ Describe 'The files of a release' {
         Set-Item -Path 'Function:global:gh' -Value {
             $global:LASTEXITCODE = 0
             if ($args[0] -eq 'auth') { return 'made-up' }
-            if ($args[0] -eq 'run') {
-                $folder = New-Item -ItemType Directory -Path $args[[Array]::IndexOf($args, '--dir') + 1] -Force
-                & $github.Download $folder.FullName $args[[Array]::IndexOf($args, '--name') + 1]
-                return
-            }
             $address = @($args -like 'repos/*') + @($args -like 'users/*') | Select-Object -First 1
             $key = $github.Answers.Keys | Where-Object { $address.Contains($_) } | Sort-Object -Property Length -Descending | Select-Object -First 1
             if ($key) { return $github.Answers[$key] }
@@ -109,6 +106,12 @@ Describe 'The files of a release' {
         }.GetNewClosure()
         Set-Item -Path 'Function:global:Invoke-WebRequest' -Value {
             $address = $args[[Array]::IndexOf($args, '-Uri') + 1]
+            if ($address -like 'https://api.github.com/*') {
+                $file = $github.Files[($address -split '/actions/')[1]] ?? 404
+                if ($file -is [int]) { return @{ StatusCode = $file } }
+                Copy-Item -LiteralPath $file -Destination $args[[Array]::IndexOf($args, '-OutFile') + 1]
+                return @{ StatusCode = 200 }
+            }
             if ($address -like '*/index.json') {
                 return @{ Content = '{"resources":[{"@id":"https://feed.test/download","@type":"PackageBaseAddress/3.0.0"}]}' }
             }
@@ -134,6 +137,44 @@ Describe 'The files of a release' {
                 $stream.Dispose()
             }
             $archive.Dispose()
+        }
+
+        function Get-MadeUpUpload {
+            # Gives what GitHub has after a step of a job uploaded an archive: the artifact, the job, and the log of the job.
+            param([string]$Archive, [long]$Id, [string]$Name, [long]$JobId, [string]$JobName, [string]$StepName)
+
+            $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            @{
+                Archive  = $Archive
+                Artifact = @{ id = $Id; name = $Name; digest = "sha256:$hash"; expired = $false }
+                Job      = @{ id = $JobId; name = $JobName; runner_id = 5; steps = @(
+                        @{ name = 'Test'; conclusion = 'success'; started_at = '2027-01-01T10:00:00Z'; completed_at = '2027-01-01T10:00:50Z' }
+                        @{ name = $StepName; conclusion = 'success'; started_at = '2027-01-01T10:01:00Z'; completed_at = '2027-01-01T10:01:02Z' })
+                }
+                Log      = @(
+                    '2027-01-01T10:00:00.1000000Z The tests passed.'
+                    "2027-01-01T10:01:00.0000000Z SHA256 digest of uploaded artifact is $hash"
+                    "2027-01-01T10:01:02.9000000Z Artifact $Name has been successfully uploaded! Final size is 3 bytes. Artifact ID is $Id")
+            }
+        }
+
+        function Publish-MadeUpRun {
+            # Makes the stand-ins answer for all jobs of a run and what they uploaded. Artifact can be nothing. Log and
+            # Archive can also be the status that GitHub answers with instead of the file.
+            param([long]$RunId, [hashtable[]]$Upload)
+
+            $github.Files = @{}
+            $github.Answers["runs/$RunId/artifacts"] = $Upload.Artifact | Where-Object { $_ } | ForEach-Object { $_ | ConvertTo-Json -Compress }
+            $github.Answers["runs/$RunId/jobs?filter=all"] = $Upload.Job | ForEach-Object { $_ | ConvertTo-Json -Compress }
+            foreach ($item in $Upload) {
+                if ($item.Artifact) { $github.Files["artifacts/$($item.Artifact.id)/zip"] = $item.Archive }
+                $log = $item.Log
+                if ($log -isnot [int]) {
+                    $log = Join-Path -Path $TestDrive -ChildPath "$([guid]::NewGuid().ToString('n')).log"
+                    Set-Content -LiteralPath $log -Value $item.Log -Encoding utf8BOM
+                }
+                $github.Files["jobs/$($item.Job.id)/logs"] = $log
+            }
         }
 
         # A stand-in for dotnet package list. Libraries holds the version of each package that it lists.
@@ -232,6 +273,82 @@ Describe 'The files of a release' {
         }
     }
 
+    # Before Change, the step 'Upload the results' of the job test uploaded the artifact results of run 7. Its last line in
+    # the log is of the second in which the step ended.
+    It 'an artifact is <Name>' -ForEach @(
+        @{ Name = 'taken from the step that uploaded it'; Problem = ''; Change = {} }
+        @{ Name = 'taken when a later attempt lists its job again as a copy without a log'; Problem = ''
+            Change = { $uploads = @{ Artifact = $null; Job = $upload.Job + @{}; Log = 404 }, $upload; $uploads[0].Job.id = 160406714999 }
+        }
+
+        @{ Name = 'refused when the run has none of that name'; Problem = 'has 0 artifacts results'; Change = { $upload.Artifact.name = 'Results' } }
+        @{ Name = 'refused when the run has two of that name'; Problem = 'has 2 artifacts results'
+            Change = { $uploads += Get-MadeUpUpload -Archive $archive -Id 17886886212 -JobId 160406714999 @origin }
+        }
+        @{ Name = 'refused when it has expired'; Problem = 'has 0 artifacts results'; Change = { $upload.Artifact.expired = $true } }
+        @{ Name = 'refused when GitHub gives no SHA-256 for it'; Problem = 'gives no SHA-256'; Change = { $upload.Artifact.digest = $null } }
+
+        @{ Name = 'refused when a step of another job uploaded it'; Problem = 'does not give the ID'
+            Change = {
+                $upload.Job.name = 'other'
+                $uploads += Get-MadeUpUpload -Archive $archive -Id 17886886212 -JobId 160406714999 @origin
+                $uploads[1].Artifact = $null
+            }
+        }
+        @{ Name = 'refused when another step of the job uploaded it'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -replace '10:01:0\d', '10:00:30' }
+        }
+        @{ Name = 'refused when the step did not succeed'; Problem = "has no job test in which the step 'Upload the results' succeeded"
+            Change = { $upload.Job.steps[1].conclusion = 'failure' }
+        }
+
+        @{ Name = 'refused when the log has a longer number that ends with its ID'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -replace 'ID is ', 'ID is 1' }
+        }
+        @{ Name = 'refused when the log has a longer number that starts with its ID'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -replace '(ID is \d+)', '${1}0' }
+        }
+        @{ Name = 'refused when the log has its ID and not its SHA-256'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -notmatch 'SHA256' }
+        }
+        @{ Name = 'refused when the log has both from before the step'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -replace '10:01:0\d', '10:00:59' }
+        }
+        @{ Name = 'refused when the log has both from after the step'; Problem = 'does not give the ID'
+            Change = { $upload.Log = $upload.Log -replace '10:01:0\d', '10:01:03' }
+        }
+
+        @{ Name = 'refused when the download has another SHA-256'; Problem = 'does not have the SHA-256 that GitHub gives'
+            Change = { $upload.Archive = "$target-other.zip"; Save-Archive -Path $upload.Archive -File @(, @('results.txt', 'other results')) }
+        }
+        @{ Name = 'refused when GitHub no longer keeps the file'; Problem = 'cannot be downloaded'; Change = { $upload.Archive = 410 } }
+        @{ Name = 'refused when GitHub answers the log with an error'; Problem = 'it answered 500'; Change = { $upload.Log = 500 } }
+        @{ Name = 'refused when GitHub answers the download with an error'; Problem = 'it answered 500'; Change = { $upload.Archive = 500 } }
+    ) {
+        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        $archive = "$target.zip"
+        Save-Archive -Path $archive -File @(, @('results.txt', 'the results'))
+        $origin = @{ Name = 'results'; JobName = 'test'; StepName = 'Upload the results' }
+        $upload = Get-MadeUpUpload -Archive $archive -Id 17886886211 -JobId 160406714482 @origin
+        $uploads = @($upload)
+        . $Change
+        $github.Answers = @{}
+        Publish-MadeUpRun -RunId 7 -Upload $uploads
+
+        $message = ''
+        try { Save-JobArtifact -Repository 'owner/name' -RunId 7 @origin -Path $target }
+        catch { $message = $_.Exception.Message }
+
+        if ($Problem) {
+            $message.Contains($Problem) | Should-Be $true -Because $message
+            Test-Path -LiteralPath $target | Should-BeFalse
+        }
+        else {
+            $message | Should-BeString ''
+            Get-Content -LiteralPath (Join-Path -Path $target -ChildPath 'results.txt') | Should-BeString 'the results'
+        }
+    }
+
     It 'the packages are <Name>' -ForEach @(
         @{ Name = 'ready'; Change = {}; Problem = '' }
         @{ Name = 'refused when their CI run failed'; Problem = "has the conclusion 'failure'"
@@ -311,8 +428,10 @@ Describe 'The files of a release' {
                 $published = Join-Path -Path $github.Published -ChildPath "$($id.ToLowerInvariant()).1.0.0.nupkg"
                 Save-MadeUpPackage -Path $published -Code $package.PublishedCode -Time '2027-02-02' @same
             }
-            $github.Download = { param([string]$Folder) Copy-Item -Path "$made/*" -Destination $Folder }.GetNewClosure()
             $github.Answers = $answers
+            [IO.Compression.ZipFile]::CreateFromDirectory($made.FullName, "$target-made.zip")
+            $origin = @{ Name = 'nuget-packages'; JobName = 'pack'; StepName = 'Upload the packages' }
+            Publish-MadeUpRun -RunId 7 -Upload (Get-MadeUpUpload -Archive "$target-made.zip" -Id 17887075405 -JobId 160407839041 @origin)
 
             $global:LASTEXITCODE = 0
             $output = @(& (Join-Path -Path $build -ChildPath 'Save-ReleasePackage.ps1') -Sha $sha -Version 1.0.0 -Path $target) -join "`n"
@@ -635,33 +754,33 @@ Describe 'The files of a release' {
                 head_repository = @{ full_name = 'IronSloth/IdentityModel-Supa' }
             } | ConvertTo-Json -Compress
         }
-        $void = @()
-        $reports = @()
+        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        $uploads = @()
         for ($number = 1; $number -le $Attempts.Count; $number++) {
             $attempt = $Attempts[$number - 1]
             $answers["9/attempts/$number"] = "{`"run_started_at`":`"$($attempt.StartedAt)`"}"
             $answers["9/attempts/$number/jobs"] = foreach ($system in 'windows', 'linux') {
                 $state = $attempt[$system]
                 $report = "speed-$system-$number"
-                if ($state -eq 'void') { $void += $report }
-                if ($state -in 'good', 'void', 'expired') {
-                    $reports += @{ name = $report; expired = $state -eq 'expired'; expires_at = '2027-04-01T00:00:00Z' } | ConvertTo-Json -Compress
-                }
-                @{
-                    name = "speed-$system"; runner_id = 5; conclusion = $state -eq 'none' ? 'failure' : 'success'
+                $ratio = $state -eq 'void' ? '1.50' : '1.00'
+                Save-Archive -Path "$target-$report.zip" -File @(, @("speed-$system.csv", "operation,controlRatio`n$report,$ratio`nno control,`n"))
+
+                $id = 17880000000 + $uploads.Count
+                $origin = @{ Name = $report; JobName = "speed-$system"; StepName = 'Upload the report' }
+                $upload = Get-MadeUpUpload -Archive "$target-$report.zip" -Id $id -JobId (160400000000 + $uploads.Count) @origin
+                $upload.Artifact += @{ expires_at = '2027-04-01T00:00:00Z' }
+                $upload.Artifact.expired = $state -eq 'expired'
+                if ($state -notin 'good', 'void', 'expired') { $upload.Artifact = $null; $upload.Log = 404 }
+                $upload.Job += @{
+                    conclusion   = $state -eq 'none' ? 'failure' : 'success'
                     completed_at = $state -eq 'copy' ? '2026-01-01T10:30:00Z' : '2028-01-01T00:00:00Z'
-                } | ConvertTo-Json -Compress
+                }
+                $uploads += $upload
+                $upload.Job | ConvertTo-Json -Compress
             }
         }
-        $answers['9/artifacts'] = $reports
         $github.Answers = $answers
-        $github.Download = {
-            param([string]$Folder, [string]$Name)
-            $system = ($Name -split '-')[1]
-            $ratio = $Name -in $void ? '1.50' : '1.00'
-            Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "speed-$system.csv") -Value 'operation,controlRatio', "$Name,$ratio", 'no control,'
-        }.GetNewClosure()
-        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Publish-MadeUpRun -RunId 9 -Upload $uploads
 
         & (Join-Path -Path $build -ChildPath 'Save-SpeedReport.ps1') -Sha $commit -Path $target | Out-Null
 

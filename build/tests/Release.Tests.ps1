@@ -55,6 +55,7 @@ BeforeAll {
 
     $root = (Resolve-Path -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath '../..')).Path
     . (Join-Path -Path $root -ChildPath 'build/Select-SpeedRun.ps1')
+    . (Join-Path -Path $root -ChildPath 'build/Save-JobArtifact.ps1')
 
     $repository = 'IronSloth/IdentityModel-Supa'
     $repositoryUrl = "https://github.com/$repository"
@@ -224,13 +225,11 @@ BeforeAll {
 
     function Save-RunArtifact {
         # Downloads one artifact of a run into its own temporary folder, and gives that folder.
-        param([object]$RunId, [string]$Name)
+        param([object]$RunId, [string]$Name, [string]$JobName, [string]$StepName)
 
         $folder = Join-Path -Path $tempRoot -ChildPath "artifact-$RunId-$Name"
         if (-not (Test-Path -LiteralPath $folder)) {
-            $arguments = @('run', 'download', "$RunId", '--repo', $repository, '--name', $Name, '--dir', $folder)
-            $download = Invoke-Tool -Command 'gh' -Argument $arguments
-            if ($download.ExitCode -ne 0) { throw "Artifact $Name of run $RunId cannot be downloaded." }
+            Save-JobArtifact -Repository $repository -RunId $RunId -Name $Name -JobName $JobName -StepName $StepName -Path $folder
         }
 
         $folder
@@ -264,7 +263,7 @@ BeforeAll {
             return $result
         }
 
-        $folder = Save-RunArtifact -RunId $run.id -Name $artifact.name
+        $folder = Save-RunArtifact -RunId $run.id -Name $artifact.name -JobName "test-$System" -StepName 'Upload the results'
         $projects = @(Get-CommitPath -Match '^test/.+\.csproj$')
         if ($projects.Count -eq 0) { $result.Problem += 'The commit has no test project.' }
         foreach ($project in $projects) {
@@ -497,7 +496,7 @@ BeforeAll {
 
                         $rows = @()
                         if ($artifact -and -not $expiredAt) {
-                            $folder = Save-RunArtifact -RunId $run.id -Name $name
+                            $folder = Save-RunArtifact -RunId $run.id -Name $name -JobName "speed-$system" -StepName 'Upload the report'
                             $rows = @(Import-Csv -LiteralPath (Join-Path -Path $folder -ChildPath "speed-$system.csv"))
                             # Only a run without a report is void. A report without a line is not readable.
                             if ($rows.Count -eq 0) { throw "The report $name of speed run $($run.id) holds no line." }
