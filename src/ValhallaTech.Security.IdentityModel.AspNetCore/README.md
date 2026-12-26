@@ -20,7 +20,7 @@ The token rules come from the core package, [`ValhallaTech.Security.IdentityMode
 
 ## Install
 
-.NET 11.0.1 is the minimum. First [set up the feed](https://github.com/IronSloth/IdentityModel-Supa/blob/master/README.md#set-up-the-feed), once for each solution. Then add the package, which brings the core package with it:
+.NET 11.0.1 is the minimum. Add the package, which brings the core package with it:
 
 ```shell
 dotnet add package ValhallaTech.Security.IdentityModel.AspNetCore

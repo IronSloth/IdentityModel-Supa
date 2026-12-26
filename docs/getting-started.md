@@ -2,7 +2,7 @@
 
 You build two small web apps: an issuer that makes tokens, and an API that accepts them. You run both on your own machine and call the API with a token.
 
-You need .NET 11.0.1 or later, PowerShell 7.4 or later, and the package feed set up as [Set up the feed](../README.md#set-up-the-feed) says. Make one folder for both apps, and save `nuget.config` in it.
+You need .NET 11.0.1 or later and PowerShell 7.4 or later. Make one folder for both apps.
 
 ## Table of Contents
 
@@ -102,7 +102,7 @@ Keep this window open. You use `$secret` again when you call the API.
 
 ## Make the API
 
-In a second window, go to the folder that holds `nuget.config`. The API needs only the ASP.NET Core package:
+In a second window, go to the folder that you made for both apps. The API needs only the ASP.NET Core package:
 
 ```powershell
 dotnet new web -o Api

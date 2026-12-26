@@ -55,38 +55,9 @@ Some original features are gone, so check the [changelog](CHANGELOG.md). Questio
 
 ### Set up the feed
 
-The packages are on the GitHub Packages feed of IronSloth. GitHub asks for a login on this feed, even to read.
+The packages are on nuget.org, which NuGet uses by default. There is nothing to set up, and you need no login.
 
-1. Make a GitHub personal access token (classic) with the one scope `read:packages`.
-2. Put it in the environment variable `GITHUB_PACKAGES_TOKEN`. Never write the token itself in a file of your repository.
-3. Save this as `nuget.config` beside your solution, with your GitHub user name in `Username`:
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<configuration>
-  <packageSources>
-    <clear />
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-    <add key="ironsloth" value="https://nuget.pkg.github.com/IronSloth/index.json" />
-  </packageSources>
-  <packageSourceMapping>
-    <packageSource key="nuget.org">
-      <package pattern="*" />
-    </packageSource>
-    <packageSource key="ironsloth">
-      <package pattern="ValhallaTech.*" />
-    </packageSource>
-  </packageSourceMapping>
-  <packageSourceCredentials>
-    <ironsloth>
-      <add key="Username" value="YOUR-GITHUB-USER" />
-      <add key="ClearTextPassword" value="%GITHUB_PACKAGES_TOKEN%" />
-    </ironsloth>
-  </packageSourceCredentials>
-</configuration>
-```
-
-Keep the `packageSourceMapping` part. With it, NuGet takes packages named `ValhallaTech.*` from this feed only.
+If you followed the old steps, your `nuget.config` takes `ValhallaTech.*` from the GitHub feed only. Remove that source, its mapping and its credentials, and delete the token if nothing else uses it.
 
 ### Add the packages
 

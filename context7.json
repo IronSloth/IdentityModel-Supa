@@ -16,7 +16,7 @@
   "rules": [
     "These packages are not Microsoft.IdentityModel.* and not the older ScottBrady.IdentityModel. Their names are ValhallaTech.Security.IdentityModel and ValhallaTech.Security.IdentityModel.AspNetCore.",
     "An ASP.NET Core API adds only ValhallaTech.Security.IdentityModel.AspNetCore, which brings the core package with it. Call AddHouseTokenAuthentication once.",
-    "The packages are on the GitHub Packages feed of IronSloth. The feed needs a login, even to read.",
+    "The packages are on nuget.org. They need no login and no extra package source.",
     ".NET 11.0.1 is the minimum. Both packages always have the same version, so update them together.",
     "ES384 is the default for signing. ES512, ML-DSA, RSA tokens of an outside provider and other token types are named choices, off by default.",
     "A refused token is a result, not an exception. Check TokenCheckResult.IsValid. Error says why, and it is for the app's own log.",

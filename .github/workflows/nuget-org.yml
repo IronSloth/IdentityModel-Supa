@@ -1,4 +1,5 @@
 name: nuget.org
+run-name: nuget.org ${{ inputs.version }}
 
 # Started by hand only, on master, for a version that release.yml already released:
 #   gh workflow run nuget-org.yml --repo IronSloth/IdentityModel-Supa --ref master -f version=<version>

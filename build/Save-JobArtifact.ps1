@@ -5,8 +5,9 @@
 Gives Save-JobArtifact, which downloads the artifact that one job of a workflow run uploaded.
 
 .DESCRIPTION
-Dot-source this file, then call the function. Save-ReleasePackage.ps1 and Save-SpeedReport.ps1 use it, so both take
-their files in the same way. It also gives Read-GitHubList, which reads every page of an address of GitHub's API.
+Dot-source this file, then call the function. Save-ReleasePackage.ps1, Save-SpeedReport.ps1 and Save-TaggedPackage.ps1
+use it, so all three take their files in the same way. It also gives Read-GitHubList, which reads every page of an
+address of GitHub's API.
 
 It needs gh, with a login that can read the workflow runs of the repository.
 
