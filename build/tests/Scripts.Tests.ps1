@@ -81,8 +81,8 @@ Describe 'Get-SpeedCodeHash' {
 Describe 'The files of a release' {
     # A stand-in for gh answers from Answers, by a part of the address, and the longest part that fits wins. An address
     # without an answer does not exist. Files holds what GitHub gives as a file: a path, or the status that it answers with
-    # instead. A stand-in for the feed gives the packages in the folder Published. Nothing here waits: a script that would
-    # sleep runs Later instead.
+    # instead. A stand-in for the feed and for nuget.org gives the packages in the folder Published, or answers with
+    # FeedStatus. Nothing here waits: a script that would sleep runs Later instead.
     BeforeAll {
         . (Join-Path -Path $build -ChildPath 'Compare-PublishedPackage.ps1')
         . (Join-Path -Path $build -ChildPath 'Save-JobArtifact.ps1')
@@ -93,7 +93,7 @@ Describe 'The files of a release' {
         foreach ($name in 'gh', 'dotnet', 'Invoke-WebRequest', 'Start-Sleep') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
         $script:previousRun = $env:GITHUB_RUN_ID
 
-        $github = @{ Later = {} }
+        $github = @{ Later = {}; FeedStatus = 200 }
         $script:github = $github
         Set-Item -Path 'Function:global:gh' -Value {
             $global:LASTEXITCODE = 0
@@ -105,20 +105,25 @@ Describe 'The files of a release' {
             'gh: Not Found (HTTP 404)'
         }.GetNewClosure()
         Set-Item -Path 'Function:global:Invoke-WebRequest' -Value {
-            $address = $args[[Array]::IndexOf($args, '-Uri') + 1]
+            param([string]$Uri, [string]$OutFile)
+
+            $address = $Uri
             if ($address -like 'https://api.github.com/*') {
                 $file = $github.Files[($address -split '/actions/')[1]] ?? 404
                 if ($file -is [int]) { return @{ StatusCode = $file } }
-                Copy-Item -LiteralPath $file -Destination $args[[Array]::IndexOf($args, '-OutFile') + 1]
+                Copy-Item -LiteralPath $file -Destination $OutFile
                 return @{ StatusCode = 200 }
             }
             if ($address -like '*/index.json') {
                 return @{ Content = '{"resources":[{"@id":"https://feed.test/download","@type":"PackageBaseAddress/3.0.0"}]}' }
             }
             if ($address -cne $address.ToLowerInvariant()) { throw "The feed does not know $address." }
+            if ($address -like 'https://api.nuget.org/*' -and
+                $address -cnotmatch '\Ahttps://api\.nuget\.org/v3-flatcontainer/([^/]+)/([^/]+)/\1\.\2\.nupkg\z') { return @{ StatusCode = 404 } }
+            if ($github.FeedStatus -ne 200) { return @{ StatusCode = $github.FeedStatus } }
             $file = Join-Path -Path $github.Published -ChildPath ($address -split '/')[-1]
             if (-not (Test-Path -LiteralPath $file)) { return @{ StatusCode = 404 } }
-            Copy-Item -LiteralPath $file -Destination $args[[Array]::IndexOf($args, '-OutFile') + 1]
+            Copy-Item -LiteralPath $file -Destination $OutFile
             @{ StatusCode = 200 }
         }.GetNewClosure()
         Set-Item -Path 'Function:global:Start-Sleep' -Value { & $github.Later }.GetNewClosure()
@@ -640,6 +645,7 @@ Describe 'The files of a release' {
         @{ Name = 'two files in one path'; Expected = 'another one'; Feed = , @("lib/a.dll <hash of one>`nlib/b.dll", 'two') }
         @{ Name = 'a missing file'; Expected = 'another one'; Feed = , @('lib/a.dll', 'one') }
         @{ Name = 'an added file'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/c.dll', 'three') }
+        @{ Name = 'an added file .signature.p7s'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('.signature.p7s', 'three') }
         @{ Name = 'changed content'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'three') }
         @{ Name = 'a path that stands twice'; Expected = 'another one'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/b.dll', 'two') }
         @{ Name = 'another version only'; Expected = 'not there'; Feed = 'none' }
@@ -723,6 +729,128 @@ Describe 'The files of a release' {
         $lines = $output | ForEach-Object { $_ -match '^(PASS|FAIL)   (The feed (?:has another|does not show) \S+ 1\.0\.0)?' ? $Matches[0].Trim() -replace '\s+', ' ' : $_ }
         $lines -join ' ' | Should-BeString $Expected -CaseSensitive
         $exitCode | Should-Be ($Expected -eq 'PASS PASS' ? 0 : 1)
+    }
+
+    # CI ran twice for the commit of the tag, and only the later run succeeded.
+    It 'the packages of a tag are <Name>' -ForEach @(
+        @{ Name = 'ready'; Change = {}; Problem = '' }
+        @{ Name = 'refused when there is no such tag'; Problem = 'GitHub gives no commit for the tag 1.0.0'; Change = { $answers.Remove('commits/tags/1.0.0') } }
+        @{ Name = 'refused when GitHub gives no commit ID for the tag'; Problem = "gives 'master' as the commit"
+            Change = { $answers['commits/tags/1.0.0'] = '{"sha":"master"}' }
+        }
+        @{ Name = 'refused when the CI runs cannot be read'; Problem = 'cannot be read'; Change = { $answers.Remove($runs) } }
+        @{ Name = 'refused when no push of the commit ran in CI'; Problem = 'No push of'; Change = { $answers[$runs] = '{"workflow_runs":[]}' } }
+        @{ Name = 'refused when the newest CI run failed'; Problem = "CI run 7 of $('a' * 40) has the conclusion 'failure'"
+            Change = { $answers[$runs] = $answers[$runs].Replace('failure', 'x').Replace('success', 'failure').Replace('x', 'success') }
+        }
+        @{ Name = 'refused when one is missing'; Problem = "are 'ValhallaTech.Security.IdentityModel.1.0.0.nupkg', and not"; Change = { $files = $files[0] } }
+        @{ Name = 'refused when there is another file in a folder'; Problem = 'notes.txt'; Change = { $files += 'more/notes.txt' } }
+        @{ Name = 'refused when the folder already holds packages'; Problem = 'already holds packages'
+            Change = { New-Item -ItemType File -Path "$target/some.nupkg" -Force | Out-Null }
+        }
+    ) {
+        $runs = "ci.yml/runs?head_sha=$sha&event=push&branch=master&"
+        $answers = @{
+            'commits/tags/1.0.0' = "{`"sha`":`"$sha`"}"
+            $runs                = '{"workflow_runs":[{"id":6,"run_started_at":"2027-01-01T09:00:00Z","conclusion":"failure"},' +
+            '{"id":7,"run_started_at":"2027-01-01T10:00:00Z","conclusion":"success"}]}'
+        }
+        $files = $names | ForEach-Object { "$_.1.0.0.nupkg" }
+        $target = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        . $Change
+        Save-Archive -Path "$target.zip" -File @($files | ForEach-Object { , @($_, 'a package') })
+        $github.Answers = $answers
+        $origin = @{ Name = 'nuget-packages'; JobName = 'pack'; StepName = 'Upload the packages' }
+        Publish-MadeUpRun -RunId 7 -Upload (Get-MadeUpUpload -Archive "$target.zip" -Id 17887075405 -JobId 160407839041 @origin)
+
+        try {
+            $output = @(& (Join-Path -Path $build -ChildPath 'Save-TaggedPackage.ps1') -Version 1.0.0 -Path $target) -join "`n"
+            $exitCode = $LASTEXITCODE
+        }
+        catch { $output = $_.Exception.Message; $exitCode = 1 }
+
+        $exitCode | Should-Be ($Problem ? 1 : 0) -Because $output
+        $output.Contains($Problem ? $Problem : 'PASS   CI run 7 built') | Should-Be $true -Because $output
+        if (-not $Problem) { (Get-ChildItem -LiteralPath $target | Sort-Object -Property Name).Name | Should-BeCollection $files }
+    }
+
+    # Both packages that were pushed hold lib/a.dll with the text one, and lib/b.dll with the text two. nuget.org has the
+    # first one with its signature. Feed is what it has of the second one, and Later what it has after the script waited.
+    # Without Later, the script must not wait, and with it only once.
+    It 'on nuget.org, a package <Name>' -ForEach @(
+        @{ Name = 'with the same files is the same'; Expected = 'PASS   nuget.org has the same {0}.'; Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'with .signature.p7s added is the same'; Expected = 'PASS   nuget.org has the same {0}.'
+            Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('.signature.p7s', 'signature')
+        }
+        @{ Name = 'with a changed file is another one'; Expected = 'FAIL   nuget.org has another {0} than'
+            Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'three'), @('.signature.p7s', 'signature')
+        }
+        @{ Name = 'with an extra file is another one'; Expected = 'FAIL   nuget.org has another {0} than'
+            Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/c.dll', 'three'), @('.signature.p7s', 'signature')
+        }
+        @{ Name = 'with a missing file is another one'; Expected = 'FAIL   nuget.org has another {0} than'
+            Feed = @('lib/a.dll', 'one'), @('.signature.p7s', 'signature')
+        }
+        @{ Name = 'with .signature.p7s in another folder is another one'; Expected = 'FAIL   nuget.org has another {0} than'
+            Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('lib/.signature.p7s', 'signature')
+        }
+        @{ Name = 'with .signature.p7s in capitals is another one'; Expected = 'FAIL   nuget.org has another {0} than'
+            Feed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two'), @('.SIGNATURE.P7S', 'signature')
+        }
+        @{ Name = 'can show up late'; Expected = 'PASS   nuget.org has the same {0}.'; Later = @('lib/a.dll', 'one'), @('lib/b.dll', 'two') }
+        @{ Name = 'that shows up late can be another one'; Expected = 'FAIL   nuget.org has another {0} than'; Later = , @('lib/a.dll', 'one') }
+        @{ Name = 'can come after a server error'; Expected = 'PASS   nuget.org has the same {0}.'; Status = 500
+            Later = @('lib/a.dll', 'one'), @('lib/b.dll', 'two')
+        }
+        @{ Name = 'can come after an answer that is no package'; Expected = 'PASS   nuget.org has the same {0}.'; Feed = 'no package'
+            Later = @('lib/a.dll', 'one'), @('lib/b.dll', 'two')
+        }
+        @{ Name = 'that never shows up is an error'; WaitMinutes = 0; Expected = 'FAIL   nuget.org does not give {0} after 0 minutes (it answered 404).' }
+    ) {
+        $row = $_.Clone()
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $github.Published = (New-Item -ItemType Directory -Path (Join-Path -Path $folder -ChildPath 'nuget.org')).FullName
+        $first, $second = $names | ForEach-Object { Join-Path -Path $github.Published -ChildPath "$($_.ToLowerInvariant()).1.0.0.nupkg" }
+        $pushed = @('lib/a.dll', 'one'), @('lib/b.dll', 'two')
+        foreach ($name in $names) { Save-Archive -Path (Join-Path -Path $folder -ChildPath "$name.1.0.0.nupkg") -File $pushed }
+        Save-Archive -Path $first -Time '2027-02-02' -File ($pushed + , @('.signature.p7s', 'signature'))
+        if ($row['Feed'] -is [string]) { Set-Content -LiteralPath $second -Value $row.Feed }
+        elseif ($row['Feed']) { Save-Archive -Path $second -Time '2027-02-02' -File $row.Feed }
+
+        $github.FeedStatus = $row['Status'] ?? 200
+        $github.Later = {
+            if (-not $row['Later']) { throw 'The script waited.' }
+            $github.FeedStatus = 200
+            Remove-Item -LiteralPath $second -ErrorAction Ignore
+            Save-Archive -Path $second -Time '2027-02-02' -File $row.Later
+            $row.Later = $null
+        }
+        try {
+            $output = @(& (Join-Path -Path $build -ChildPath 'Test-NuGetOrgPackage.ps1') -PackagePath $folder -Version 1.0.0 -WaitMinutes ($row['WaitMinutes'] ?? 5))
+            $exitCode = $LASTEXITCODE
+        }
+        finally { $github.Later = {}; $github.FeedStatus = 200 }
+
+        $output.Count | Should-Be 2
+        $output[0] | Should-BeString "PASS   nuget.org has the same $($names[0]).1.0.0.nupkg." -CaseSensitive
+        $output[1].StartsWith(($Expected -f "$($names[1]).1.0.0.nupkg"), 'Ordinal') | Should-Be $true -Because $output[1]
+        $exitCode | Should-Be ($Expected.StartsWith('PASS') ? 0 : 1)
+    }
+
+    It 'without packages, there is nothing to compare with nuget.org' {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+
+        { & (Join-Path -Path $build -ChildPath 'Test-NuGetOrgPackage.ps1') -PackagePath $folder -Version 1.0.0 } | Should-Throw -ExceptionMessage '*holds no packages.'
+    }
+
+    It '<Script> refuses the version <Version>' -ForEach @(
+        foreach ($script in 'Save-TaggedPackage.ps1', 'Test-NuGetOrgPackage.ps1') {
+            foreach ($version in '1.0', '1.0.0-rc.1', "1.0.0`n") { @{ Script = $script; Version = $version } }
+        }
+    ) {
+        $parameters = @{ Version = $Version; ($Script -like 'Save*' ? 'Path' : 'PackagePath') = "$TestDrive/nowhere" }
+
+        { & (Join-Path -Path $build -ChildPath $Script) @parameters } | Should-Throw -ExceptionMessage "Cannot validate argument on parameter 'Version'*"
     }
 
     # What each attempt left for a system: a report that is good, void or expired, or none. Gone is a report that GitHub

@@ -6,7 +6,8 @@ Gives Compare-PublishedPackage, which says whether the feed has the package that
 
 .DESCRIPTION
 Dot-source this file, then call the function. Save-ReleasePackage.ps1 uses it before the packages are published, and
-Test-PublishedPackage.ps1 uses it after that, so both decide in the same way.
+Test-PublishedPackage.ps1 uses it after that, so both decide in the same way. It also gives Test-PackageFile, which
+Test-NuGetOrgPackage.ps1 uses for the packages on nuget.org.
 
 It needs gh, with a login that can read packages.
 
@@ -60,12 +61,18 @@ function Test-PackageFile {
     The one package.
     .PARAMETER OtherPath
     The other package.
+    .PARAMETER ExtraFile
+    One file that the package at Path may hold in addition. Without it, no file may be extra.
     .EXAMPLE
     Test-PackageFile -Path one.nupkg -OtherPath other.nupkg
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$OtherPath)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$OtherPath,
+        [string]$ExtraFile
+    )
 
     # A plain loop. A return in a loop whose output is assigned gives what the loop gave before, and then its own value.
     $contents = [Collections.Generic.List[object]]::new()
@@ -85,6 +92,7 @@ function Test-PackageFile {
     }
 
     $one, $other = $contents
+    if ($ExtraFile) { $null = $one.Remove($ExtraFile) }
     if ($one.Count -ne $other.Count) { return $false }
     foreach ($file in $one.GetEnumerator()) {
         $hash = ''
