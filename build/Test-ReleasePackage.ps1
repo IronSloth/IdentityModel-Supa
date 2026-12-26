@@ -10,8 +10,9 @@ with the same version and both made from the given commit. The AspNetCore packag
 core package, because it uses internal members of it.
 
 Each package must also hold its SBOM, sbom.cdx.json. With SourcePath, that must be, byte for byte, the file that
-New-Sbom.ps1 writes for the restored project now. That file is then compared with two sources that New-Sbom.ps1 does not
-use: the packages and versions that dotnet package list gives, and the direct dependencies that the package states.
+New-Sbom.ps1 writes for the restored project now. That file is then compared with the packages and versions that
+dotnet package list gives, which is NuGet's own reading of the restore, and with the direct dependencies that the
+package states.
 
 Exits 0 when everything matches, and 1 when anything does not.
 

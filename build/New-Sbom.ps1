@@ -84,6 +84,10 @@ foreach ($id in 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.Id
 
         if ($key -ceq $self) {
             $subject = $component
+            $direct = @($assets['project']['frameworks']?.Values)[0]?['dependencies']
+            foreach ($need in ${direct}?.Keys) {
+                if ($direct[$need]['suppressParent'] -ceq 'All') { throw "$need is only for the build, and this script cannot list it yet." }
+            }
             # Each entry is a name and the versions that would do.
             $needs = @($assets['projectFileDependencyGroups'].Values)[0] | ForEach-Object { ($_ -split ' ')[0] }
         }

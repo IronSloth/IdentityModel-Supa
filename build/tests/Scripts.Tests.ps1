@@ -424,6 +424,12 @@ Describe 'The files of a release' {
         @{ Name = 'NuGet resolved no version of something'; Problem = '*needs no.library, and NuGet resolved no version of it.'
             Change = { Edit-MadeUpProject -Path $folder -Old '"some.library":' -New '"no.library":' }
         }
+        @{ Name = 'a package is only for the build'; Problem = 'some.library is only for the build, and this script cannot list it yet.'
+            Change = {
+                $frameworks = '"frameworks": { "net11.0": { "dependencies": { "some.library": { "suppressParent": "All" } } } },'
+                Edit-MadeUpProject -Path $folder -Old '"project": {' -New "`"project`": { $frameworks"
+            }
+        }
         @{ Name = 'the file of a package is gone'; Problem = '*do not hold the package file of Some.Library/2.0.0.'
             Change = { Remove-Item -LiteralPath "$folder/nuget/some.library" -Recurse }
         }
@@ -458,7 +464,7 @@ Describe 'The files of a release' {
         $output.Contains($Problem ? $Problem : 'PASS') | Should-Be $true -Because $output
     }
 
-    # The packages hold what New-Sbom.ps1 wrote. Its reading of a restore is not taken on trust either.
+    # The packages hold what New-Sbom.ps1 wrote. They are also compared with NuGet's own reading of the restore.
     It 'what New-Sbom.ps1 writes is refused when <Name>' -ForEach @(
         @{ Name = 'NuGet lists another version'; Problem = 'does not write that ValhallaTech.Security.IdentityModel lists pkg:nuget/other.Library@3.0.1'
             Change = { $nuget.Libraries['other.Library'] = '3.0.1' }

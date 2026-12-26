@@ -25,8 +25,7 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-    # The IDs of the uploads. Later jobs download by ID, so that they get exactly these files or fail: an upload that
-    # takes the place of another one gets a new ID.
+    # The IDs of the uploads, for the jobs that download them.
     outputs:
       results: ${{ steps.results.outputs.artifact-id }}
     steps: &test-steps
