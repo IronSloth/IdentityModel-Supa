@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Each package holds an SBOM, a list of what it contains and needs: `sbom.cdx.json` at the root of the package, in CycloneDX JSON format. It lists the packages that the package brings in, direct and indirect, with their versions.
+- Each package holds an SBOM, a list of what it contains and needs: `sbom.cdx.json` at the root of the package, in CycloneDX JSON format. It lists the packages that the package brings in, direct and indirect, with the versions that NuGet resolved when we built it.
 
 ## [1.0.0] - 2026-12-25
 
