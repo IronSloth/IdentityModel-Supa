@@ -5,8 +5,10 @@
 Fails unless the feed has exactly the packages in a folder.
 
 .DESCRIPTION
-Runs right after the packages were published. It downloads each package from the feed and compares it with the one in
-the folder, as Compare-PublishedPackage.ps1 says. What the feed has now is all that counts, and not how each push ended.
+Runs right after the packages were published. nuget-org.yml also runs it before it publishes on nuget.org, to check
+that GitHub Packages still has the packages of the release. It downloads each package from the feed and compares it with
+the one in the folder, as Compare-PublishedPackage.ps1 says. What the feed has now is all that counts, and not how each
+push ended.
 
 A package can take a while to show up on the feed, so this waits for it.
 
