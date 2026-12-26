@@ -34,10 +34,10 @@ namespace ValhallaTech.Security.IdentityModel;
 /// <para>
 /// <b>Taking an old version back.</b> Only a higher <c>min_decryption_version</c> in OpenBao takes a version out of the
 /// published key set. A rotation, <c>min_encryption_version</c> and a soft delete do not. Raise
-/// <c>min_decryption_version</c> once the last token of the old version has ended, or at once when the old version must no
-/// longer count. OpenBao refuses a value above <c>min_encryption_version</c>, unless that is 0, its default. An API that
-/// uses this library counts a key for less than 60 minutes after it last read the set, so that is how long the change can
-/// take.
+/// <c>min_decryption_version</c> once the last token of the old version has ended. OpenBao refuses a value above
+/// <c>min_encryption_version</c>, unless that is 0, its default. An API of this library that reads the published set can
+/// count the version for up to 60 minutes after its last read. An app that gives the keys itself counts it until its
+/// settings change. When a version must no longer count at once, follow "Withdraw a key at once" in the readme.
 /// </para>
 /// <para>
 /// <b>A new key without a gap.</b> After a rotation, the new version signs as soon as the library has read it, and
