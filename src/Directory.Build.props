@@ -22,6 +22,10 @@
     <None Include="$(MSBuildThisFileDirectory)../assets/valhallatech-logo.png" Pack="true" PackagePath="icon.png" Visible="false" />
     <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="" Visible="false" />
     <None Include="$(MSBuildProjectDirectory)/README.md" Pack="true" PackagePath="README.md" Condition="Exists('$(MSBuildProjectDirectory)/README.md')" />
+    <!-- build/New-Sbom.ps1 makes this file, and it has to run before dotnet pack starts. Without the file, packing still
+         works, and build/Test-ReleasePackage.ps1 refuses the package. The file is found by the name of the project,
+         because the package ID is not set yet here. -->
+    <None Include="$(MSBuildThisFileDirectory)../artifacts/sbom/$(MSBuildProjectName).cdx.json" Pack="true" PackagePath="sbom.cdx.json" Visible="false" Condition="Exists('$(MSBuildThisFileDirectory)../artifacts/sbom/$(MSBuildProjectName).cdx.json')" />
   </ItemGroup>
 
   <ItemGroup Label="Test access">

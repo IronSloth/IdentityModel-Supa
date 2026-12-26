@@ -135,14 +135,38 @@ Describe 'The files of a release' {
             $archive.Dispose()
         }
 
-        function Save-MadeUpPackage {
-            # Writes a package with one assembly. The time is only in the archive, and not in a file of the package.
-            param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01')
+        function Get-MadeUpSbom {
+            # The correct SBOM of a made-up package. The AspNetCore package needs the core one, and that needs a library.
+            param([string]$Id)
 
-            $dependency = $Id -like '*AspNetCore' ? "<dependency id=`"$($names[0])`" version=`"$Need`" />" : ''
+            $self = @{ 'bom-ref' = 'self'; name = $Id; version = '1.0.0' }
+            $core = @{ 'bom-ref' = 'core'; name = $names[0]; version = '1.0.0' }
+            $library = @{ 'bom-ref' = 'library'; name = 'Some.Library'; version = '2.0.0' }
+            $isCore = $Id -ceq $names[0]
+            @{
+                bomFormat    = 'CycloneDX'
+                metadata     = @{ component = $self }
+                components   = $isCore ? @($library) : @($core, $library)
+                dependencies = @(
+                    @{ ref = 'self'; dependsOn = @($isCore ? 'library' : 'core') }
+                    if (-not $isCore) { @{ ref = 'core'; dependsOn = @('library') } }
+                    @{ ref = 'library'; dependsOn = @() }
+                )
+            }
+        }
+
+        function Save-MadeUpPackage {
+            # Writes a package with one assembly. The time is only in the archive, and not in a file of the package. An
+            # empty text for the SBOM leaves out that file.
+            param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01',
+                [string]$Sbom = (Get-MadeUpSbom -Id $Id | ConvertTo-Json -Depth 5))
+
+            $dependency = $Id -like '*AspNetCore' ? "id=`"$($names[0])`" version=`"$Need`"" : 'id="Some.Library" version="2.0.0"'
             $details = "<package><metadata><id>$Id</id><version>1.0.0</version><repository commit=`"$Commit`" />" +
-            "<dependencies>$dependency</dependencies></metadata></package>"
-            Save-Archive -Path $Path -Time $Time -File @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
+            "<dependencies><dependency $dependency /></dependencies></metadata></package>"
+            $files = @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
+            if ($Sbom) { $files += , @('sbom.cdx.json', $Sbom) }
+            Save-Archive -Path $Path -Time $Time -File $files
         }
 
         function ConvertTo-Status {
@@ -252,6 +276,49 @@ Describe 'The files of a release' {
 
         $exitCode | Should-Be ($Problem ? 1 : 0) -Because $output
         $output.Contains($Problem ? $Problem : "the feed $($package.Feed)") | Should-Be $true -Because $output
+    }
+
+    # Change starts from the correct SBOM of the AspNetCore package, and a text in $package takes its place.
+    It 'a package whose SBOM <Name>' -ForEach @(
+        @{ Name = 'is correct passes'; Problem = ''; Change = {} }
+        @{ Name = 'is missing is refused'; Problem = 'holds no sbom.cdx.json'; Change = { $package.Text = '' } }
+        @{ Name = 'is not JSON is refused'; Problem = 'is not CycloneDX JSON'; Change = { $package.Text = 'text' } }
+        @{ Name = 'has another format is refused'; Problem = 'is not CycloneDX JSON'; Change = { $sbom.bomFormat = 'SPDX' } }
+        @{ Name = 'is about another package is refused'; Problem = "is about 'Other.Package 1.0.0'"; Change = { $sbom.metadata.component.name = 'Other.Package' } }
+        @{ Name = 'is about another version is refused'; Problem = "AspNetCore 0.9.0' and not"; Change = { $sbom.metadata.component.version = '0.9.0' } }
+        @{ Name = 'lists nothing is refused'; Problem = "has the direct dependencies '' and not"
+            Change = { $sbom.components = @(); $sbom.dependencies = @(@{ ref = 'self'; dependsOn = @() }) }
+        }
+        @{ Name = 'has neither components nor a graph is refused'; Problem = "does not say what 'self' needs"
+            Change = { $sbom.Remove('components'); $sbom.Remove('dependencies') }
+        }
+        @{ Name = 'leaves out a direct dependency is refused'; Problem = "has the direct dependencies '' and not"; Change = { $sbom.dependencies[0].dependsOn = @() } }
+        @{ Name = 'has a direct dependency too many is refused'; Problem = "'Some.Library 2.0.0, ValhallaTech.Security.IdentityModel 1.0.0' and not"
+            Change = { $sbom.dependencies[0].dependsOn = @('core', 'library') }
+        }
+        @{ Name = 'has another version of a direct dependency is refused'; Problem = "IdentityModel 1.0.1' and not"; Change = { $sbom.components[0].version = '1.0.1' } }
+        @{ Name = 'does not list a direct dependency is refused'; Problem = "names 'core' and does not list it"; Change = { $sbom.components = @($sbom.components[1]) } }
+        @{ Name = 'does not list a dependency of a dependency is refused'; Problem = "names 'library' and does not list it"
+            Change = { $sbom.components = @($sbom.components[0]) }
+        }
+        @{ Name = 'does not say what a component needs is refused'; Problem = "does not say what 'library' needs"
+            Change = { $sbom.dependencies = @($sbom.dependencies[0, 1]) }
+        }
+        @{ Name = 'has a component without a version is refused'; Problem = 'has no version for Some.Library'; Change = { $sbom.components[1].Remove('version') } }
+    ) {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $sbom = Get-MadeUpSbom -Id $names[1]
+        $package = @{ Text = $null }
+        . $Change
+        $text = $package.Text ?? ($sbom | ConvertTo-Json -Depth 5)
+        $same = @{ Commit = $sha; Need = '[1.0.0]' }
+        Save-MadeUpPackage -Path (Join-Path -Path $folder -ChildPath "$($names[0]).1.0.0.nupkg") -Id $names[0] @same
+        Save-MadeUpPackage -Path (Join-Path -Path $folder -ChildPath "$($names[1]).1.0.0.nupkg") -Id $names[1] -Sbom $text @same
+
+        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha) -join "`n"
+
+        $LASTEXITCODE | Should-Be ($Problem ? 1 : 0) -Because $output
+        $output.Contains($Problem ? $Problem : 'PASS') | Should-Be $true -Because $output
     }
 
     # The package that CI built holds lib/a.dll with the text one, and lib/b.dll with the text two.
