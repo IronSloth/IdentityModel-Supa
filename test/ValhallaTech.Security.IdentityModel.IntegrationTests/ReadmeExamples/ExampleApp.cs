@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -49,6 +50,9 @@ internal sealed class ExampleApp : IAsyncDisposable
     /// <summary>Takes the app of the example, and waits for its start.</summary>
     public void Attach(WebApplication app) =>
         app.Lifetime.ApplicationStarted.Register(() => _started.TrySetResult(app));
+
+    /// <summary>Makes a handler that sends every request to this app, whatever its address. The caller disposes it.</summary>
+    public async Task<HttpMessageHandler> CreateHandlerAsync() => (await _started.Task).GetTestServer().CreateHandler();
 
     /// <summary>Sends a GET request, and reads the status and the body of the answer.</summary>
     /// <param name="address">The whole address, as the API sees it.</param>

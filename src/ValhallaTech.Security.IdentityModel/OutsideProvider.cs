@@ -69,9 +69,9 @@ public sealed class OutsideProvider
     /// provider is never contacted, and <see cref="MetadataAddress"/> must be null.
     /// </summary>
     /// <remarks>
-    /// Keys that the app gives count until it builds a new validator or restarts, so withdrawing one is the app's task. Keys
-    /// that are read from the provider count for at most 60 minutes after the last successful read, with at least 5 minutes
-    /// between two reads.
+    /// Keys that the app gives count until it builds a new validator without them, so withdrawing one is the app's task. The
+    /// readme says how, under "Withdraw a key at once". Keys that are read from the provider count for at most 60 minutes
+    /// after the last successful read, with at least 5 minutes between two reads.
     /// </remarks>
     public ICollection<JsonWebKey> Keys { get; } = [];
 

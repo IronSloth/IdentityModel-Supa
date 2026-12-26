@@ -61,7 +61,8 @@ public class TokenValidatorOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Keys that the app gives count until it builds a new validator or restarts, so withdrawing one is the app's task.
+    /// Keys that the app gives count until it builds a new validator without them, so withdrawing one is the app's task. The
+    /// readme says how, under "Withdraw a key at once".
     /// </para>
     /// <para>
     /// Keys that are read from an issuer count for at most 60 minutes after the last successful read, with at least 5 minutes

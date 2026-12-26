@@ -10,8 +10,9 @@ using Xunit;
 namespace ReadmeExamples;
 
 /// <summary>
-/// AC-60: every C# block in the readmes is a copy of tested code. The test reads <c>README.md</c> and the readme of each
-/// package, <c>src/&lt;package&gt;/README.md</c>. <see cref="ReadmeCheck"/> says how it finds a block and its tested code.
+/// AC-60: every C# block in the readmes and the guides is a copy of tested code. The test reads <c>README.md</c>, the
+/// readme of each package, <c>src/&lt;package&gt;/README.md</c>, and two guides in <c>docs/</c>. <see cref="ReadmeCheck"/>
+/// says how it finds a block and its tested code. Its rules for a readme are also the rules for a guide.
 /// </summary>
 [Trait("AC", "AC-60")]
 public class ReadmeComparisonTests
@@ -19,12 +20,14 @@ public class ReadmeComparisonTests
     private const string RootReadme = "README.md";
     private const string CoreReadme = "src/ValhallaTech.Security.IdentityModel/README.md";
     private const string AspNetCoreReadme = "src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md";
+    private const string GettingStartedGuide = "docs/getting-started.md";
+    private const string RefusedTokensGuide = "docs/refused-tokens.md";
     private const string ExampleFolder = "test/ValhallaTech.Security.IdentityModel.IntegrationTests/ReadmeExamples";
     private const string GoodBlock = "<!-- example: two -->\n```csharp\nStop();\n```";
 
     /// <summary>
-    /// The examples that each readme must have. An example belongs to the package that it shows. Each readme may also have
-    /// other examples, and <c>README.md</c> needs none.
+    /// The examples that each readme and guide must have. In a readme, an example belongs to the package that it shows. Each
+    /// file may also have other examples. <c>README.md</c> and <c>docs/refused-tokens.md</c> need none.
     /// </summary>
     private static readonly Dictionary<string, string[]> s_needed = new()
     {
@@ -41,6 +44,8 @@ public class ReadmeComparisonTests
             "openbao-signing",
         ],
         [AspNetCoreReadme] = ["api-setup", "dpop-shared-record", "dpop-one-copy", "dpop-caller", "password-rules"],
+        [GettingStartedGuide] = ["getting-started-issuer", "getting-started-api"],
+        [RefusedTokensGuide] = [],
     };
 
     private static readonly Dictionary<string, string> s_sampleRegions = new()
@@ -87,7 +92,7 @@ public class ReadmeComparisonTests
 
     /// <summary>
     /// It fails for a missing block, a block with other text, a block with an unknown ID, a C# block without an ID, and an ID
-    /// that is in one readme twice.
+    /// that is in one file twice.
     /// </summary>
     [Fact(DisplayName = "AC-60 readmes: every C# block is a copy of tested code")]
     public async Task Should_HoldTheTestedCode_When_AReadmeShowsAnExample()
@@ -105,7 +110,7 @@ public class ReadmeComparisonTests
         string.Join('\n', problems).Should().BeEmpty();
     }
 
-    /// <summary>The marked regions are exactly the examples that the readmes need.</summary>
+    /// <summary>The marked regions are exactly the examples that the readmes and the guides need.</summary>
     [Fact(DisplayName = "AC-60 readmes: there is tested code for each example and no other")]
     public async Task Should_HaveOneRegionPerExample_When_TheSourceIsRead()
     {

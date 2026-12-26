@@ -1,0 +1,26 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "ValhallaTech.Security.IdentityModel",
+  "description": "Makes and checks signed and encrypted tokens in .NET, with DPoP and password rules for ASP.NET Core.",
+  "excludeFolders": [
+    ".github",
+    ".serena",
+    "build",
+    "perf",
+    "specs",
+    "test"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md"
+  ],
+  "rules": [
+    "These packages are not Microsoft.IdentityModel.* and not the older ScottBrady.IdentityModel. Their names are ValhallaTech.Security.IdentityModel and ValhallaTech.Security.IdentityModel.AspNetCore.",
+    "An ASP.NET Core API adds only ValhallaTech.Security.IdentityModel.AspNetCore, which brings the core package with it. Call AddHouseTokenAuthentication once.",
+    "The packages are on the GitHub Packages feed of IronSloth. The feed needs a login, even to read.",
+    ".NET 11.0.1 is the minimum. Both packages always have the same version, so update them together.",
+    "ES384 is the default for signing. ES512, ML-DSA, RSA tokens of an outside provider and other token types are named choices, off by default.",
+    "A refused token is a result, not an exception. Check TokenCheckResult.IsValid. Error says why, and it is for the app's own log.",
+    "Keep one TokenValidator for the life of the app, because it holds the issuer's keys. Threads can share it.",
+    "Claims keep their names from the token. For a claim named role, use RequireClaim(\"role\", \"admin\"), because [Authorize(Roles = \"admin\")] reads another claim name."
+  ]
+}

@@ -90,7 +90,7 @@ A `TokenValidator` gets the issuer's public keys in one of two ways:
 
 | Where the keys come from | How long they count |
 | --- | --- |
-| Your app puts them in `IssuerKeys`, or in `Keys` of an `OutsideProvider` | Until your app builds a new `TokenValidator`. To withdraw a key, build a new one without it, for example with a restart. |
+| Your app puts them in `IssuerKeys`, or in `Keys` of an `OutsideProvider` | Until your app builds a new `TokenValidator` without them. See [Withdraw a key at once](#withdraw-a-key-at-once). |
 | The issuer publishes them, and both settings stay empty | Up to 60 minutes after the last good read |
 
 For published keys, the library reads the issuer's metadata document over `https`. Its address is the issuer followed by `/.well-known/openid-configuration`, or the one in `MetadataAddress`. A token check starts the next read:
@@ -107,7 +107,18 @@ So change an issuer's key in this order:
 1. Publish the new key beside the old one, with its own key ID.
 2. Wait 60 minutes, so that every API has read it.
 3. Sign with the new key.
-4. Take the old key out of the key set after its last token has ended. An API can accept the old key for up to 60 minutes after that. A restart of the API ends it at once.
+4. Take the old key out of the key set after its last token has ended.
+
+#### Withdraw a key at once
+
+This is for a key that must no longer count, for example because its private part became known. The key is withdrawn once no running API can get it from the issuer, from its own memory or from its settings. Do all four steps, in this order:
+
+1. **At the issuer,** make a new key with its own key ID, and sign with it. Publish only its public part. Take the old key out of the published key set, and out of any cache between the issuer and the APIs. For a key in OpenBao, [rotate it](#rotate-the-key), and then take the old version out with `min_decryption_version`, as in [Take an old version back](#take-an-old-version-back). If someone else runs the issuer, only they can do this step. Until they have, put only the issuer's other public keys in `IssuerKeys`, or in `Keys` of its `OutsideProvider`, and do not set `MetadataAddress`. The API then no longer reads the published keys. If an `OutsideProvider` has no other key, take it out. If the main issuer has no other key, stop the API until the issuer publishes a new one. An empty list is no way out, because the API then reads the published keys.
+2. **In every app that gives the keys itself,** replace the old key with the new one in `IssuerKeys`, or in `Keys` of an `OutsideProvider`. A restart alone changes nothing there, because the app loads the old key again.
+3. **Restart every copy of every API that trusts the issuer.** Without a restart, an API that reads the published keys can accept the old key for up to 60 minutes after its last read that still held the key. An app that gives the keys itself accepts the old key until it restarts.
+4. **Check every copy of each API.** Send a token that the old key signed. It may have ended already. The answer must be 401, and the reason in the API's log must be `The token's kid names no key of its issuer.` For an `OutsideProvider` that you took out, it is `The token's issuer is not trusted.` Another reason does not show that the key is gone.
+
+From then on, every token of the old key is refused, so callers need new tokens.
 
 ### Named choices
 
@@ -368,7 +379,8 @@ string token = await creator.CreateSignedAsync(new TokenDescription
     Subject = "user-1",
 });
 
-// Publish this at the issuer's jwks_uri. It holds the public part of each key version that still counts.
+// Publish this at the issuer's jwks_uri, and make it again for each request. It holds the public part of each key
+// version that still counts.
 string keySet = await TokenKey.ExportPublicKeySetAsync([signingKey]);
 ```
 
@@ -402,7 +414,7 @@ Only a higher `min_decryption_version` takes a version out of the published key 
 bao write transit/keys/tokens/config min_decryption_version=2
 ```
 
-Do it after the last token of the old version has ended, or at once when that version must no longer count. APIs that use this library follow within 60 minutes. If `min_encryption_version` is set, raise it first, because OpenBao refuses a `min_decryption_version` above it.
+Do it after the last token of the old version has ended. If that version must no longer count at once, this command is only one part of the work, so follow [Withdraw a key at once](#withdraw-a-key-at-once). If `min_encryption_version` is set, raise it first, because OpenBao refuses a `min_decryption_version` above it.
 
 ## API
 

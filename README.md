@@ -127,6 +127,7 @@ Each package has its own readme with an example for every feature:
 
 | You want to | Read |
 | --- | --- |
+| Build an app that makes tokens and an API that accepts them | [Getting started](docs/getting-started.md) |
 | Make a token, or check one without ASP.NET Core | [Make and check a token](src/ValhallaTech.Security.IdentityModel/README.md#make-and-check-a-token) |
 | Allow `ES512`, `ML-DSA`, an RSA provider or another token type | [Named choices](src/ValhallaTech.Security.IdentityModel/README.md#named-choices) |
 | Encrypt tokens | [Encrypted tokens](src/ValhallaTech.Security.IdentityModel/README.md#encrypted-tokens) |
@@ -134,6 +135,7 @@ Each package has its own readme with an example for every feature:
 | Protect an API | [Protect an API](src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#protect-an-api) |
 | Bind tokens to the caller's key | [Require DPoP](src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#require-dpop) |
 | Limit the length and the repeats of passwords | [Password rules](src/ValhallaTech.Security.IdentityModel.AspNetCore/README.md#password-rules) |
+| Find out why a token was refused | [Why was my token refused?](docs/refused-tokens.md) |
 
 ## Contributing
 
