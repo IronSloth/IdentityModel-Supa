@@ -135,13 +135,20 @@ Describe 'The files of a release' {
             $archive.Dispose()
         }
 
+        function Get-MadeUpComponent {
+            # A component of an SBOM, with the package URL that fits its name and version.
+            param([string]$Ref, [string]$Name, [string]$Version)
+
+            @{ 'bom-ref' = $Ref; name = $Name; version = $Version; purl = "pkg:nuget/$Name@$Version" }
+        }
+
         function Get-MadeUpSbom {
             # The correct SBOM of a made-up package. The AspNetCore package needs the core one, and that needs a library.
             param([string]$Id)
 
-            $self = @{ 'bom-ref' = 'self'; name = $Id; version = '1.0.0' }
-            $core = @{ 'bom-ref' = 'core'; name = $names[0]; version = '1.0.0' }
-            $library = @{ 'bom-ref' = 'library'; name = 'Some.Library'; version = '2.0.0' }
+            $self = Get-MadeUpComponent -Ref 'self' -Name $Id -Version '1.0.0'
+            $core = Get-MadeUpComponent -Ref 'core' -Name $names[0] -Version '1.0.0'
+            $library = Get-MadeUpComponent -Ref 'library' -Name 'Some.Library' -Version '2.0.0'
             $isCore = $Id -ceq $names[0]
             @{
                 bomFormat    = 'CycloneDX'
@@ -167,6 +174,21 @@ Describe 'The files of a release' {
             $files = @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
             if ($Sbom) { $files += , @('sbom.cdx.json', $Sbom) }
             Save-Archive -Path $Path -Time $Time -File $files
+        }
+
+        function Save-MadeUpRelease {
+            # Writes both packages, and beside them what NuGet resolved for each project. Sbom is that of the AspNetCore one.
+            param([string]$Path, [string]$Sbom = (Get-MadeUpSbom -Id $names[1] | ConvertTo-Json -Depth 5))
+
+            $library = @{ 'Some.Library/2.0.0' = @{ type = 'package' } }
+            $core = @{ "$($names[0])/1.0.0" = @{ type = 'project'; dependencies = @{ 'Some.Library' = '2.0.0' } } }
+            foreach ($id in $names) {
+                $text = $id -ceq $names[1] ? $Sbom : (Get-MadeUpSbom -Id $id | ConvertTo-Json -Depth 5)
+                Save-MadeUpPackage -Path (Join-Path -Path $Path -ChildPath "$id.1.0.0.nupkg") -Id $id -Commit $sha -Need '[1.0.0]' -Sbom $text
+                $folder = New-Item -ItemType Directory -Path (Join-Path -Path $Path -ChildPath "$id/obj")
+                @{ targets = @{ 'net11.0' = $id -ceq $names[1] ? $library + $core : $library } } | ConvertTo-Json -Depth 5 |
+                    Set-Content -LiteralPath (Join-Path -Path $folder -ChildPath 'project.assets.json')
+            }
         }
 
         function ConvertTo-Status {
@@ -284,41 +306,114 @@ Describe 'The files of a release' {
         @{ Name = 'is missing is refused'; Problem = 'holds no sbom.cdx.json'; Change = { $package.Text = '' } }
         @{ Name = 'is not JSON is refused'; Problem = 'is not CycloneDX JSON'; Change = { $package.Text = 'text' } }
         @{ Name = 'has another format is refused'; Problem = 'is not CycloneDX JSON'; Change = { $sbom.bomFormat = 'SPDX' } }
-        @{ Name = 'is about another package is refused'; Problem = "is about 'Other.Package 1.0.0'"; Change = { $sbom.metadata.component.name = 'Other.Package' } }
-        @{ Name = 'is about another version is refused'; Problem = "AspNetCore 0.9.0' and not"; Change = { $sbom.metadata.component.version = '0.9.0' } }
-        @{ Name = 'lists nothing is refused'; Problem = "has the direct dependencies '' and not"
+        @{ Name = 'is about another package is refused'; Problem = "is about 'pkg:nuget/Other.Package@1.0.0' and not"
+            Change = { $sbom.metadata.component = Get-MadeUpComponent -Ref 'self' -Name 'Other.Package' -Version '1.0.0' }
+        }
+        @{ Name = 'is about another version is refused'; Problem = "AspNetCore@0.9.0' and not"; Change = { $sbom.metadata.component = Get-MadeUpComponent -Ref 'self' -Name $names[1] -Version '0.9.0' } }
+        @{ Name = 'is about the core package and lists this one is refused'; Problem = "is about 'pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0' and not"
+            Change = { $self = $sbom.metadata.component; $sbom.metadata.component = $sbom.components[0]; $sbom.components[0] = $self }
+        }
+        @{ Name = 'lists nothing is refused'; Problem = "does not say 'pkg:nuget/Some.Library@2.0.0'."
             Change = { $sbom.components = @(); $sbom.dependencies = @(@{ ref = 'self'; dependsOn = @() }) }
         }
-        @{ Name = 'has neither components nor a graph is refused'; Problem = "does not say what 'self' needs"
+        @{ Name = 'has neither components nor a graph is refused'; Problem = "does not say 'pkg:nuget/Some.Library@2.0.0'."
             Change = { $sbom.Remove('components'); $sbom.Remove('dependencies') }
         }
-        @{ Name = 'leaves out a direct dependency is refused'; Problem = "has the direct dependencies '' and not"; Change = { $sbom.dependencies[0].dependsOn = @() } }
-        @{ Name = 'has a direct dependency too many is refused'; Problem = "'Some.Library 2.0.0, ValhallaTech.Security.IdentityModel 1.0.0' and not"
+        @{ Name = 'leaves out a direct dependency is refused'; Problem = "AspNetCore@1.0.0 needs nothing', and that is not expected"
+            Change = { $sbom.dependencies[0].dependsOn = @() }
+        }
+        @{ Name = 'has a direct dependency too many is refused'
+            Problem = "AspNetCore@1.0.0 needs pkg:nuget/Some.Library@2.0.0, pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0', and that is not expected"
             Change = { $sbom.dependencies[0].dependsOn = @('core', 'library') }
         }
-        @{ Name = 'has another version of a direct dependency is refused'; Problem = "IdentityModel 1.0.1' and not"; Change = { $sbom.components[0].version = '1.0.1' } }
-        @{ Name = 'does not list a direct dependency is refused'; Problem = "names 'core' and does not list it"; Change = { $sbom.components = @($sbom.components[1]) } }
-        @{ Name = 'does not list a dependency of a dependency is refused'; Problem = "names 'library' and does not list it"
+        @{ Name = 'has another version of a direct dependency is refused'; Problem = "says 'pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.1', and"
+            Change = { $sbom.components[0] = Get-MadeUpComponent -Ref 'core' -Name $names[0] -Version '1.0.1' }
+        }
+        @{ Name = 'does not list a direct dependency is refused'; Problem = "needs the unlisted 'core'"; Change = { $sbom.components = @($sbom.components[1]) } }
+        @{ Name = 'does not list a dependency of a dependency is refused'; Problem = "needs the unlisted 'library'"
             Change = { $sbom.components = @($sbom.components[0]) }
         }
-        @{ Name = 'does not say what a component needs is refused'; Problem = "does not say what 'library' needs"
+        @{ Name = 'does not say what a component needs is refused'; Problem = "does not say 'pkg:nuget/Some.Library@2.0.0 needs nothing'."
             Change = { $sbom.dependencies = @($sbom.dependencies[0, 1]) }
         }
-        @{ Name = 'has a component without a version is refused'; Problem = 'has no version for Some.Library'; Change = { $sbom.components[1].Remove('version') } }
+        @{ Name = 'has a component without a version is refused'; Problem = 'gives pkg:nuget/Some.Library@ the package URL'
+            Change = { $sbom.components[1].Remove('version') }
+        }
+
+        @{ Name = 'has another version of a dependency of a dependency is refused'; Problem = "says 'pkg:nuget/Some.Library@2.0.1', and"
+            Change = { $sbom.components[1] = Get-MadeUpComponent -Ref 'library' -Name 'Some.Library' -Version '2.0.1' }
+        }
+        @{ Name = 'has neither a dependency of a dependency nor its place in the graph is refused'; Problem = "does not say 'pkg:nuget/Some.Library@2.0.0'."
+            Change = { $sbom.components = @($sbom.components[0]); $sbom.dependencies = @($sbom.dependencies[0], @{ ref = 'core'; dependsOn = @() }) }
+        }
+        @{ Name = 'does not say that a component needs another one is refused'; Problem = "IdentityModel@1.0.0 needs nothing', and that is not expected"
+            Change = { $sbom.dependencies[1].dependsOn = @() }
+        }
+        @{ Name = 'gives a component the package URL of another one is refused'; Problem = "Some.Library@2.0.0 the package URL 'pkg:nuget/Other.Library@2.0.0'"
+            Change = { $sbom.components[1].purl = 'pkg:nuget/Other.Library@2.0.0' }
+        }
+        @{ Name = 'gives its own package no package URL is refused'; Problem = "is about '' and not"; Change = { $sbom.metadata.component.Remove('purl') } }
+        @{ Name = 'gives the components no package URLs is refused'; Problem = "Some.Library@2.0.0 the package URL ''"
+            Change = { $sbom.components | ForEach-Object { $_.Remove('purl') } }
+        }
+        @{ Name = 'has an invisible character in a name is refused'; Problem = "the package URL 'pkg:nuget/Some.Library@2.0.0'"
+            Change = { $sbom.components[1].name = "Some.Library`u{200B}" }
+        }
+        @{ Name = 'has a component that nothing needs is refused'; Problem = "says 'pkg:nuget/Other.Library@1.0.0', and that is not expected"
+            Change = { $sbom.components += Get-MadeUpComponent -Ref 'other' -Name 'Other.Library' -Version '1.0.0' }
+        }
+        @{ Name = 'has a component inside another one is refused'; Problem = 'lists components inside pkg:nuget/Some.Library@2.0.0'
+            Change = { $sbom.components[1].components = @(Get-MadeUpComponent -Ref 'other' -Name 'Other.Library' -Version '1.0.0') }
+        }
+        @{ Name = 'lists a component twice is refused'; Problem = "says 'pkg:nuget/Some.Library@2.0.0', and that is not expected"
+            Change = { $sbom.components += Get-MadeUpComponent -Ref 'other' -Name 'Some.Library' -Version '2.0.0' }
+        }
+        @{ Name = 'has two components with one bom-ref is refused'; Problem = "has the bom-ref 'library' twice"
+            Change = { $sbom.components += Get-MadeUpComponent -Ref 'library' -Name 'Other.Library' -Version '1.0.0' }
+        }
+        @{ Name = 'says what an unlisted component needs is refused'; Problem = "says 'the unlisted 'other' needs nothing', and"
+            Change = { $sbom.dependencies += @{ ref = 'other'; dependsOn = @() } }
+        }
     ) {
         $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
         $sbom = Get-MadeUpSbom -Id $names[1]
         $package = @{ Text = $null }
         . $Change
-        $text = $package.Text ?? ($sbom | ConvertTo-Json -Depth 5)
-        $same = @{ Commit = $sha; Need = '[1.0.0]' }
-        Save-MadeUpPackage -Path (Join-Path -Path $folder -ChildPath "$($names[0]).1.0.0.nupkg") -Id $names[0] @same
-        Save-MadeUpPackage -Path (Join-Path -Path $folder -ChildPath "$($names[1]).1.0.0.nupkg") -Id $names[1] -Sbom $text @same
+        $text = $package.Text ?? ($sbom | ConvertTo-Json -Depth 6)
+        Save-MadeUpRelease -Path $folder -Sbom $text
 
-        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha) -join "`n"
+        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha -SourcePath $folder) -join "`n"
 
         $LASTEXITCODE | Should-Be ($Problem ? 1 : 0) -Because $output
         $output.Contains($Problem ? $Problem : 'PASS') | Should-Be $true -Because $output
+    }
+
+    It 'without a restored project there is nothing to compare an SBOM with, and that is refused' {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        Save-MadeUpRelease -Path $folder
+        Remove-Item -LiteralPath (Join-Path -Path $folder -ChildPath "$($names[1])/obj/project.assets.json")
+
+        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha -SourcePath $folder) -join "`n"
+
+        $LASTEXITCODE | Should-Be 1 -Because $output
+        $output.Contains('Run dotnet restore first.') | Should-Be $true -Because $output
+    }
+
+    It 'the comparison is left out only for a caller that says that CI did it, and an SBOM <Name>' -ForEach @(
+        @{ Name = 'that is correct passes'; Problem = 'did not compare their SBOMs'; Change = {} }
+        @{ Name = 'with another direct dependency is refused'; Problem = "does not say 'pkg:nuget/"; Change = { $sbom.dependencies[0].dependsOn = @('library') } }
+    ) {
+        $folder = (New-Item -ItemType Directory -Path (Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n')))).FullName
+        $sbom = Get-MadeUpSbom -Id $names[1]
+        . $Change
+        Save-MadeUpRelease -Path $folder -Sbom ($sbom | ConvertTo-Json -Depth 6)
+        $script = Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1'
+
+        { & $script -PackagePath $folder -Sha $sha } | Should-Throw -ExceptionMessage 'Give either SourcePath or ComparedInCi.'
+        $output = @(& $script -PackagePath $folder -Sha $sha -ComparedInCi) -join "`n"
+
+        $LASTEXITCODE | Should-Be ($Name -like '*passes' ? 0 : 1) -Because $output
+        $output.Contains($Problem) | Should-Be $true -Because $output
     }
 
     # The package that CI built holds lib/a.dll with the text one, and lib/b.dll with the text two.

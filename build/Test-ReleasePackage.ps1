@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-Fails unless a folder holds the two packages of one release, made from one commit, each with a correct SBOM.
+Fails unless a folder holds the two packages of one release, made from one commit, each with its SBOM.
 
 .DESCRIPTION
 Reads the details inside each package. The folder must hold exactly the core package and the AspNetCore package, both
@@ -10,9 +10,11 @@ with the same version and both made from the given commit. The AspNetCore packag
 core package, because it uses internal members of it.
 
 Each package must also hold its SBOM, sbom.cdx.json, in the CycloneDX format. The SBOM must be about that package and
-that version, and its direct dependencies must be the ones that the package itself states. Every component needs a
-version and its own entry in the dependency graph, and the graph may name nothing else. So a list that is empty or that
-lost a part does not pass.
+that version, its direct dependencies must be the ones that the package itself states, and the package URL of every
+component must fit its name and version.
+
+With SourcePath, the components, their versions and what each of them needs must also be exactly what NuGet resolved.
+Only the package URLs and the dependency graph are compared. Hashes, licenses and descriptions are not checked.
 
 Exits 0 when everything matches, and 1 when anything does not.
 
@@ -25,8 +27,15 @@ The full hash of the commit that the packages must come from.
 .PARAMETER Version
 The version that both must have. Without it, any version that they share is right.
 
+.PARAMETER SourcePath
+The folder that holds the project of each package, after dotnet restore. What NuGet resolved is read from there.
+
+.PARAMETER ComparedInCi
+Leaves out the comparison with NuGet, for packages that CI already compared. One of SourcePath and ComparedInCi has to
+be given, so that no caller leaves it out without saying so.
+
 .EXAMPLE
-./build/Test-ReleasePackage.ps1 -PackagePath artifacts/packages -Sha (git rev-parse HEAD)
+./build/Test-ReleasePackage.ps1 -PackagePath artifacts/packages -Sha (git rev-parse HEAD) -SourcePath src
 #>
 [CmdletBinding()]
 param(
@@ -39,11 +48,18 @@ param(
     [string]$Sha,
 
     [ValidateNotNullOrEmpty()]
-    [string]$Version
+    [string]$Version,
+
+    [ValidateNotNullOrEmpty()]
+    [string]$SourcePath,
+
+    [switch]$ComparedInCi
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+
+if ([bool]$SourcePath -eq $ComparedInCi) { throw 'Give either SourcePath or ComparedInCi.' }
 
 function Get-PackageDetail {
     <#
@@ -89,42 +105,67 @@ function Get-PackageDetail {
 function Get-SbomProblem {
     <#
     .SYNOPSIS
-    Says what is wrong with the SBOM in a package, and nothing when it is right.
+    Says what is wrong with the SBOM in a package, and nothing when no check fails.
     .PARAMETER Package
     What Get-PackageDetail read from the package.
+    .PARAMETER SourcePath
+    The folder that holds the restored projects. Without it, nothing is compared with NuGet.
     .EXAMPLE
-    Get-SbomProblem -Package (Get-PackageDetail -Path /work/artifacts/packages/My.Package.1.0.0.nupkg)
+    Get-SbomProblem -Package (Get-PackageDetail -Path /work/artifacts/packages/My.Package.1.0.0.nupkg) -SourcePath /work/src
     #>
-    param([Parameter(Mandatory)][pscustomobject]$Package)
+    param([Parameter(Mandatory)][pscustomobject]$Package, [string]$SourcePath)
 
+    $label = "The SBOM of $($Package.Id)"
     if (-not $Package.Sbom) { return "$($Package.Id) holds no sbom.cdx.json." }
     try { $sbom = $Package.Sbom | ConvertFrom-Json -AsHashtable } catch { $sbom = $null }
-    if ($sbom -isnot [Collections.IDictionary] -or $sbom['bomFormat'] -cne 'CycloneDX') { return "The SBOM of $($Package.Id) is not CycloneDX JSON." }
+    if ($sbom -isnot [Collections.IDictionary] -or $sbom['bomFormat'] -cne 'CycloneDX') { return "$label is not CycloneDX JSON." }
 
+    # Texts are compared by their characters here, because -ceq takes no notice of invisible ones.
+    $self = "pkg:nuget/$($Package.Id)@$($Package.Version)"
     $subject = $sbom['metadata']?['component'] ?? @{}
-    $about = "$($subject['name']) $($subject['version'])"
-    if ($about -cne "$($Package.Id) $($Package.Version)") { "The SBOM of $($Package.Id) is about '$about' and not $($Package.Id) $($Package.Version)." }
+    if (-not [string]::Equals($subject['purl'], $self, 'Ordinal')) { "$label is about '$($subject['purl'])' and not $self." }
 
-    $names = @{}
-    foreach ($component in $sbom['components']) {
-        if (-not $component['version']) { "The SBOM of $($Package.Id) has no version for $($component['name'])." }
-        $names["$($component['bom-ref'])"] = "$($component['name']) $($component['version'])"
+    $purls = [Collections.Generic.Dictionary[string, string]]::new()
+    foreach ($component in @($subject) + @($sbom['components'] ?? @())) {
+        $purl = "pkg:nuget/$($component['name'])@$($component['version'])"
+        if (-not [string]::Equals($component['purl'], $purl, 'Ordinal')) { "$label gives $purl the package URL '$($component['purl'])'." }
+        if (-not $purls.TryAdd("$($component['bom-ref'])", $purl)) { "$label has the bom-ref '$($component['bom-ref'])' twice." }
+        if ($component['components']) { "$label lists components inside $purl." }
     }
 
-    $graph = @{}
-    foreach ($entry in $sbom['dependencies']) { $graph["$($entry['ref'])"] = $entry['dependsOn'] ?? @() }
+    # What a package needs, as one line. The SBOM has to say each expected line once, and no other.
+    $say = { param([string]$Purl, [string[]]$Needed) "$Purl needs $($Needed ? ($Needed | Sort-Object) -join ', ' : 'nothing')" }
+    $stated = @(foreach ($entry in $sbom['dependencies']) {
+            $needed = foreach ($ref in $entry['dependsOn']) { $purls["$ref"] ?? "the unlisted '$ref'" }
+            & $say ($purls["$($entry['ref'])"] ?? "the unlisted '$($entry['ref'])'") $needed
+        })
 
-    # In CycloneDX, a component without an entry in the graph is one whose own dependencies are unknown.
-    $listed = @($names.Keys) + "$($subject['bom-ref'])"
-    foreach ($ref in $listed | Where-Object { -not $graph.ContainsKey($_) }) { "The SBOM of $($Package.Id) does not say what '$ref' needs." }
-    foreach ($ref in @($graph.Keys) + @($graph.Values | ForEach-Object { $_ }) | Where-Object { $_ -cnotin $listed } | Sort-Object -Unique) {
-        "The SBOM of $($Package.Id) names '$ref' and does not list it."
-    }
-
+    $expected = [Collections.Generic.HashSet[string]]::new()
     # An exact version stands in brackets in a package.
-    $needed = @($Package.Dependencies | ForEach-Object { "$($_.Id) $($_.Version.Trim('[', ']'))" } | Sort-Object) -join ', '
-    $direct = @($graph["$($subject['bom-ref'])"] | ForEach-Object { $names["$_"] ?? $_ } | Sort-Object) -join ', '
-    if ($direct -cne $needed) { "The SBOM of $($Package.Id) has the direct dependencies '$direct' and not '$needed'." }
+    [void]$expected.Add((& $say $self @($Package.Dependencies | ForEach-Object { "pkg:nuget/$($_.Id)@$($_.Version.Trim('[', ']'))" })))
+    if ($SourcePath) {
+        $assets = Join-Path -Path $SourcePath -ChildPath "$($Package.Id)/obj/project.assets.json"
+        if (-not (Test-Path -LiteralPath $assets)) { return "There is no $assets to compare the SBOM with. Run dotnet restore first." }
+
+        $stated += @($purls.Values)
+        [void]$expected.Add($self)
+        foreach ($target in (Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json -AsHashtable)['targets'].Values) {
+            # Each key is a name and a version with a slash between them. A dependency has only its name here.
+            $resolved = @{}
+            foreach ($key in $target.Keys) { $resolved[($key -split '/')[0]] = "pkg:nuget/$($key.Replace('/', '@'))" }
+            foreach ($key in $target.Keys) {
+                $purl = "pkg:nuget/$($key.Replace('/', '@'))"
+                [void]$expected.Add($purl)
+                [void]$expected.Add((& $say $purl @(foreach ($name in $target[$key]['dependencies']?.Keys) { $resolved[$name] })))
+            }
+        }
+    }
+    else {
+        $stated = @($stated | Where-Object { $_.StartsWith("$self needs ", 'Ordinal') })
+    }
+
+    foreach ($line in $stated) { if (-not $expected.Remove($line)) { "$label says '$line', and that is not expected." } }
+    foreach ($line in $expected) { "$label does not say '$line'." }
 }
 
 $core = 'ValhallaTech.Security.IdentityModel'
@@ -141,7 +182,7 @@ $failures = @(
 
     foreach ($package in $packages) {
         if ($package.Commit -cne $Sha) { "$($package.Id) comes from the commit '$($package.Commit)' and not $Sha." }
-        Get-SbomProblem -Package $package
+        Get-SbomProblem -Package $package -SourcePath $SourcePath
     }
     foreach ($package in $packages | Where-Object { $_.Id -ceq "$core.AspNetCore" }) {
         $needed = @($package.Dependencies | Where-Object { $_.Id -ceq $core } | ForEach-Object { $_.Version }) -join ', '
@@ -149,6 +190,9 @@ $failures = @(
     }
 )
 
-if ($failures.Count -eq 0) { Write-Output "PASS   Both packages have the version $versions, come from $Sha and hold a correct SBOM." }
+if ($failures.Count -eq 0) {
+    $compared = $ComparedInCi ? 'This run did not compare their SBOMs with NuGet, because CI did.' : 'Their SBOMs list what NuGet resolved.'
+    Write-Output "PASS   Both packages have the version $versions and come from $Sha. $compared"
+}
 $failures | ForEach-Object { Write-Output "FAIL   $_" }
 exit ($failures.Count -gt 0 ? 1 : 0)

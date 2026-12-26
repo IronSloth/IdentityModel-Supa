@@ -118,7 +118,8 @@ if (Test-Path -Path (Join-Path -Path $Path -ChildPath '*.nupkg')) { throw "'$Pat
 & gh run download $run.id --repo $repository --name nuget-packages --dir $Path
 if ($LASTEXITCODE -ne 0) { throw "The packages of CI run $($run.id) cannot be downloaded." }
 
-& (Join-Path -Path $PSScriptRoot -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $Path -Sha $Sha -Version $Version
+# Nothing is restored here. The job pack of that run compared the SBOMs with its restore, and the run succeeded.
+& (Join-Path -Path $PSScriptRoot -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $Path -Sha $Sha -Version $Version -ComparedInCi
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 $alreadyThere = @(foreach ($package in Get-ChildItem -LiteralPath $Path -File -Filter '*.nupkg') {
