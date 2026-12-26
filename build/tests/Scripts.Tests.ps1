@@ -88,7 +88,7 @@ Describe 'The files of a release' {
         $script:newer = 'c' * 40
         $script:names = 'ValhallaTech.Security.IdentityModel', 'ValhallaTech.Security.IdentityModel.AspNetCore'
         $script:previous = @{}
-        foreach ($name in 'gh', 'Invoke-WebRequest', 'Start-Sleep') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
+        foreach ($name in 'gh', 'dotnet', 'Invoke-WebRequest', 'Start-Sleep') { $previous[$name] = Get-Item -Path "Function:global:$name" -ErrorAction Ignore }
         $script:previousRun = $env:GITHUB_RUN_ID
 
         $github = @{ Later = {} }
@@ -121,28 +121,99 @@ Describe 'The files of a release' {
         Set-Item -Path 'Function:global:Start-Sleep' -Value { & $github.Later }.GetNewClosure()
 
         function Save-Archive {
-            # Writes an archive with the given files, each as a path and its text. A path can come twice.
+            # Writes an archive with the given files, each as a path and its text or its bytes. A path can come twice.
             param([string]$Path, [object[]]$File, [datetime]$Time = '2027-01-01')
 
             $archive = [IO.Compression.ZipFile]::Open($Path, 'Create')
             foreach ($item in $File) {
                 $entry = $archive.CreateEntry($item[0])
                 $entry.LastWriteTime = $Time
-                $writer = [IO.StreamWriter]::new($entry.Open())
-                $writer.Write($item[1])
-                $writer.Dispose()
+                $bytes = $item[1] -is [string] ? [Text.Encoding]::UTF8.GetBytes($item[1]) : $item[1]
+                $stream = $entry.Open()
+                $stream.Write($bytes, 0, $bytes.Length)
+                $stream.Dispose()
             }
             $archive.Dispose()
         }
 
-        function Save-MadeUpPackage {
-            # Writes a package with one assembly. The time is only in the archive, and not in a file of the package.
-            param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01')
+        # A stand-in for dotnet package list. Libraries holds the version of each package that it lists.
+        $nuget = @{ Libraries = @{} }
+        $script:nuget = $nuget
+        Set-Item -Path 'Function:global:dotnet' -Value {
+            $global:LASTEXITCODE = 0
+            $direct, $indirect = foreach ($id in 'Some.Library', 'other.Library') { @{ id = $id; resolvedVersion = $nuget.Libraries[$id] } }
+            $framework = @{ topLevelPackages = @($direct) }
+            if ($args -contains '--include-transitive') { $framework.transitivePackages = @($indirect) }
+            @{ projects = @(@{ frameworks = @($framework) }) } | ConvertTo-Json -Depth 6
+        }.GetNewClosure()
 
-            $dependency = $Id -like '*AspNetCore' ? "<dependency id=`"$($names[0])`" version=`"$Need`" />" : ''
+        function Save-MadeUpPackage {
+            # Writes a package with one assembly. The time is only in the archive, and not in a file of the package. Sbom is
+            # a list of files, each as a path and its content, so that a package can also hold no SBOM or two.
+            param([string]$Path, [string]$Id, [string]$Commit, [string]$Need, [string]$Code = 'code', [datetime]$Time = '2027-01-01',
+                [object[]]$Sbom = @(, @('sbom.cdx.json', 'an SBOM')))
+
+            $needed = $Id -like '*AspNetCore' ? @{ $names[0] = $Need } : @{ 'Some.Library' = '2.0.0'; 'other.Library' = '3.0.0' }
+            $dependencies = $needed.Keys | ForEach-Object { "<dependency id=`"$_`" version=`"$($needed[$_])`" />" }
             $details = "<package><metadata><id>$Id</id><version>1.0.0</version><repository commit=`"$Commit`" />" +
-            "<dependencies>$dependency</dependencies></metadata></package>"
-            Save-Archive -Path $Path -Time $Time -File @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
+            "<dependencies>$dependencies</dependencies></metadata></package>"
+            $files = @("$Id.nuspec", $details), @("lib/net11.0/$Id.dll", $Code)
+            Save-Archive -Path $Path -Time $Time -File ($files + $Sbom)
+        }
+
+        function Save-MadeUpProject {
+            # Writes what a restore leaves of both projects: a project.assets.json for each, and the files of two libraries.
+            # The AspNetCore project needs the core one, and that needs both libraries.
+            param([string]$Path)
+
+            $nuget.Libraries = @{ 'Some.Library' = '2.0.0'; 'other.Library' = '3.0.0' }
+            $target = @{ 'Some.Library/2.0.0' = @{ type = 'package'; dependencies = @{ 'other.Library' = '3.0.0' } }; 'other.Library/3.0.0' = @{ type = 'package' } }
+            $libraries = @{ "$($names[0])/1.0.0" = @{ type = 'project'; path = '../made-up/place.csproj' } }
+            foreach ($key in @($target.Keys)) {
+                $file = "$($key.ToLowerInvariant().Replace('/', '.')).nupkg"
+                New-Item -ItemType File -Path "$Path/nuget/$($key.ToLowerInvariant())/$file" -Value 'abc' -Force | Out-Null
+                $libraries[$key] = @{ type = 'package'; path = $key.ToLowerInvariant(); sha512 = 'bm90IG9mIHRoZSBmaWxl'; files = @('lib/a.dll', "$file.sha512") }
+            }
+
+            foreach ($id in $names) {
+                $needs = 'other.Library >= 3.0.0', 'Some.Library >= 2.0.0'
+                if ($id -ceq $names[1]) {
+                    $target["$($names[0])/1.0.0"] = @{ type = 'project'; dependencies = @{ 'other.Library' = '3.0.0'; 'some.library' = '2.0.0' } }
+                    $needs = @("$($names[0]) >= 1.0.0")
+                }
+                $assets = @{
+                    targets                     = @{ 'net11.0' = $target }
+                    libraries                   = $libraries
+                    projectFileDependencyGroups = @{ 'net11.0' = $needs }
+                    packageFolders              = @{ "$Path/nowhere/" = @{}; "$Path/nuget/" = @{} }
+                    project                     = @{ version = '1.0.0'; restore = @{ projectPath = '/made-up/place.csproj' } }
+                }
+                New-Item -ItemType File -Path "$Path/$id/obj/project.assets.json" -Value ($assets | ConvertTo-Json -Depth 6) -Force | Out-Null
+            }
+        }
+
+        function Edit-MadeUpProject {
+            # Replaces a text in the project.assets.json of the AspNetCore project.
+            param([string]$Path, [string]$Old, [string]$New)
+
+            $file = "$Path/$($names[1])/obj/project.assets.json"
+            $text = Get-Content -LiteralPath $file -Raw
+            $text.Contains($Old) | Should-BeTrue
+            Set-Content -LiteralPath $file -Value $text.Replace($Old, $New)
+        }
+
+        function Save-MadeUpRelease {
+            # Writes two restored projects, their SBOMs into the folder sbom, and both packages. Change gets the text of the
+            # AspNetCore package's SBOM, and gives the files that this package holds instead of it.
+            param([string]$Path, [scriptblock]$Change = { , @('sbom.cdx.json', $args[0]) })
+
+            Save-MadeUpProject -Path $Path
+            & (Join-Path -Path $build -ChildPath 'New-Sbom.ps1') -SourcePath $Path -OutputPath "$Path/sbom"
+            foreach ($id in $names) {
+                $files = @(, @('sbom.cdx.json', (Get-Content -LiteralPath "$Path/sbom/$id.cdx.json" -Raw)))
+                if ($id -ceq $names[1]) { $files = @(& $Change $files[0][1]) }
+                Save-MadeUpPackage -Path "$Path/$id.1.0.0.nupkg" -Id $id -Commit $sha -Need '[1.0.0]' -Sbom $files
+            }
         }
 
         function ConvertTo-Status {
@@ -252,6 +323,191 @@ Describe 'The files of a release' {
 
         $exitCode | Should-Be ($Problem ? 1 : 0) -Because $output
         $output.Contains($Problem ? $Problem : "the feed $($package.Feed)") | Should-Be $true -Because $output
+    }
+
+    # Both libraries hold the text abc, and the hash is that of this text. Capital letters come before small ones.
+    It 'New-Sbom.ps1 writes exactly this file' {
+        $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Save-MadeUpProject -Path $folder
+        $expected = @'
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "pkg:nuget/ValhallaTech.Security.IdentityModel.AspNetCore@1.0.0",
+      "name": "ValhallaTech.Security.IdentityModel.AspNetCore",
+      "version": "1.0.0",
+      "purl": "pkg:nuget/ValhallaTech.Security.IdentityModel.AspNetCore@1.0.0"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "pkg:nuget/Some.Library@2.0.0",
+      "name": "Some.Library",
+      "version": "2.0.0",
+      "purl": "pkg:nuget/Some.Library@2.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0",
+      "name": "ValhallaTech.Security.IdentityModel",
+      "version": "1.0.0",
+      "purl": "pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0"
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:nuget/other.Library@3.0.0",
+      "name": "other.Library",
+      "version": "3.0.0",
+      "purl": "pkg:nuget/other.Library@3.0.0",
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:nuget/Some.Library@2.0.0",
+      "dependsOn": [
+        "pkg:nuget/other.Library@3.0.0"
+      ]
+    },
+    {
+      "ref": "pkg:nuget/ValhallaTech.Security.IdentityModel.AspNetCore@1.0.0",
+      "dependsOn": [
+        "pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0"
+      ]
+    },
+    {
+      "ref": "pkg:nuget/ValhallaTech.Security.IdentityModel@1.0.0",
+      "dependsOn": [
+        "pkg:nuget/Some.Library@2.0.0",
+        "pkg:nuget/other.Library@3.0.0"
+      ]
+    },
+    {
+      "ref": "pkg:nuget/other.Library@3.0.0",
+      "dependsOn": []
+    }
+  ]
+}
+
+'@.ReplaceLineEndings("`n")
+
+        & (Join-Path -Path $build -ChildPath 'New-Sbom.ps1') -SourcePath $folder -OutputPath "$folder/sbom"
+
+        # Read as Latin-1, so that each byte is a character and a byte order mark shows.
+        $written = [IO.File]::ReadAllText("$folder/sbom/$($names[1]).cdx.json", [Text.Encoding]::Latin1)
+        $written | Should-BeString $expected -CaseSensitive
+    }
+
+    It 'New-Sbom.ps1 stops when <Name>' -ForEach @(
+        @{ Name = 'a project is not restored'; Problem = '*Run dotnet restore first.'
+            Change = { Remove-Item -LiteralPath "$folder/$($names[1])/obj/project.assets.json" }
+        }
+        @{ Name = 'a project has a second target framework'; Problem = '*has more than one target framework*'
+            Change = { Edit-MadeUpProject -Path $folder -Old '"targets": {' -New '"targets": { "net12.0": {},' }
+        }
+        @{ Name = 'NuGet resolved no version of something'; Problem = '*needs no.library, and NuGet resolved no version of it.'
+            Change = { Edit-MadeUpProject -Path $folder -Old '"some.library":' -New '"no.library":' }
+        }
+        @{ Name = 'a package is only for the build'; Problem = 'some.library is only for the build, and this script cannot list it yet.'
+            Change = {
+                $frameworks = '"frameworks": { "net11.0": { "dependencies": { "some.library": { "suppressParent": "All" } } } },'
+                Edit-MadeUpProject -Path $folder -Old '"project": {' -New "`"project`": { $frameworks"
+            }
+        }
+        @{ Name = 'the file of a package is gone'; Problem = '*do not hold the package file of Some.Library/2.0.0.'
+            Change = { Remove-Item -LiteralPath "$folder/nuget/some.library" -Recurse }
+        }
+    ) {
+        $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Save-MadeUpProject -Path $folder
+        . $Change
+
+        { & (Join-Path -Path $build -ChildPath 'New-Sbom.ps1') -SourcePath $folder -OutputPath "$folder/sbom" } | Should-Throw -ExceptionMessage $Problem
+    }
+
+    # Change gets the right text, and gives the files that the package holds.
+    It 'an SBOM that <Name>' -ForEach @(
+        @{ Name = 'is the file that New-Sbom.ps1 writes passes'; Problem = ''; Change = { , @('sbom.cdx.json', $args[0]) } }
+        @{ Name = 'is missing is refused'; Problem = 'holds no sbom.cdx.json'; Change = {} }
+        @{ Name = 'is empty is refused'; Problem = 'holds no sbom.cdx.json'; Change = { , @('sbom.cdx.json', '') } }
+        @{ Name = 'is there twice is refused'; Problem = 'holds no sbom.cdx.json'; Change = { @('sbom.cdx.json', $args[0]), @('sbom.cdx.json', 'text') } }
+        @{ Name = 'has another letter case in its file name is refused'; Problem = 'holds no sbom.cdx.json'; Change = { , @('SBOM.cdx.json', $args[0]) } }
+        @{ Name = 'has another version is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', $args[0].Replace('2.0.0', '2.0.1')) } }
+        @{ Name = 'has an added key is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', $args[0].Replace('"version": 1,', '"version": 1, "extra": 1,')) } }
+        @{ Name = 'has another letter case in a key is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', $args[0].Replace('"components"', '"Components"')) } }
+        @{ Name = 'has an array around it is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', "[$($args[0])]") } }
+        @{ Name = 'has an invisible character is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', $args[0].Replace('Some.Library', "Some.Library`u{200B}")) } }
+        @{ Name = 'has another encoding is refused'; Problem = 'is not the file'; Change = { , @('sbom.cdx.json', [Text.Encoding]::Unicode.GetBytes($args[0])) } }
+    ) {
+        $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Save-MadeUpRelease -Path $folder -Change $Change
+
+        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha -SourcePath $folder) -join "`n"
+
+        $LASTEXITCODE | Should-Be ($Problem ? 1 : 0) -Because $output
+        $output.Contains($Problem ? $Problem : 'PASS') | Should-Be $true -Because $output
+    }
+
+    # The packages hold what New-Sbom.ps1 wrote. They are also compared with NuGet's own reading of the restore.
+    It 'what New-Sbom.ps1 writes is refused when <Name>' -ForEach @(
+        @{ Name = 'NuGet lists another version'; Problem = 'does not write that ValhallaTech.Security.IdentityModel lists pkg:nuget/other.Library@3.0.1'
+            Change = { $nuget.Libraries['other.Library'] = '3.0.1' }
+        }
+        @{ Name = 'it lists a package that NuGet does not'; Problem = 'AspNetCore lists pkg:nuget/new.library@4.0.0, and NuGet does not say so'
+            Change = {
+                Edit-MadeUpProject -Path $folder -Old '"targets": {' -New '"targets": { "net11.0": { "new.library/4.0.0": { "type": "project" } } }, "unused": {'
+                Edit-MadeUpProject -Path $folder -Old '"libraries": {' -New '"libraries": { "new.library/4.0.0": { "type": "project" },'
+                Edit-MadeUpProject -Path $folder -Old "$($names[0]) >= 1.0.0" -New 'new.library >= 4.0.0'
+            }
+        }
+        @{ Name = 'the package states other direct dependencies'; Problem = 'AspNetCore needs pkg:nuget/other.Library@3.0.0, and NuGet does not say so'
+            Change = { Edit-MadeUpProject -Path $folder -Old "$($names[0]) >= 1.0.0`"" -New "$($names[0]) >= 1.0.0`", `"other.Library >= 3.0.0`"" }
+        }
+        @{ Name = 'the package has another version'; Problem = 'AspNetCore is about pkg:nuget/ValhallaTech.Security.IdentityModel.AspNetCore@0.9.0, and'
+            Change = { Edit-MadeUpProject -Path $folder -Old '"version": "1.0.0"' -New '"version": "0.9.0"' }
+        }
+    ) {
+        $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Save-MadeUpRelease -Path $folder
+        . $Change
+
+        $output = @(& (Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1') -PackagePath $folder -Sha $sha -SourcePath $folder) -join "`n"
+
+        $LASTEXITCODE | Should-Be 1 -Because $output
+        $output.Contains($Problem) | Should-Be $true -Because $output
+    }
+
+    It 'without the comparison, which a caller has to ask for, an SBOM that <Name>' -ForEach @(
+        @{ Name = 'holds anything passes'; Problem = ''; Change = { , @('sbom.cdx.json', 'text') } }
+        @{ Name = 'is missing is refused'; Problem = 'holds no sbom.cdx.json'; Change = {} }
+        @{ Name = 'is empty is refused'; Problem = 'holds no sbom.cdx.json'; Change = { , @('sbom.cdx.json', '') } }
+    ) {
+        $folder = Join-Path -Path $TestDrive -ChildPath ([guid]::NewGuid().ToString('n'))
+        Save-MadeUpRelease -Path $folder -Change $Change
+        $script = Join-Path -Path $build -ChildPath 'Test-ReleasePackage.ps1'
+
+        { & $script -PackagePath $folder -Sha $sha } | Should-Throw -ExceptionMessage 'Give either SourcePath or ComparedInCi.'
+        { & $script -PackagePath $folder -Sha $sha -SourcePath $folder -ComparedInCi } | Should-Throw -ExceptionMessage 'Give either SourcePath or ComparedInCi.'
+        $output = @(& $script -PackagePath $folder -Sha $sha -ComparedInCi) -join "`n"
+
+        $LASTEXITCODE | Should-Be ($Problem ? 1 : 0) -Because $output
+        $output.Contains($Problem ? $Problem : 'did not compare their SBOMs') | Should-Be $true -Because $output
     }
 
     # The package that CI built holds lib/a.dll with the text one, and lib/b.dll with the text two.

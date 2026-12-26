@@ -25,8 +25,9 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    # The IDs of the uploads, for the jobs that download them.
     outputs:
-      results: ${{ steps.names.outputs.results }}
+      results: ${{ steps.results.outputs.artifact-id }}
     steps: &test-steps
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +72,7 @@ jobs:
       # Uploaded before any test runs. The pack job packs these files only after both test jobs pass, so nothing
       # untested is packed.
       - name: Hand over the build output
+        id: build-output
         if: ${{ github.job == 'test-linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -95,6 +97,7 @@ jobs:
         run: Get-Content "TestResults/$env:GITHUB_JOB/ValhallaTech.Security.IdentityModel.IntegrationTests/net11.0_x64/platform.json"
 
       - name: Upload the results
+        id: results
         if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -109,7 +112,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      results: ${{ steps.names.outputs.results }}
+      results: ${{ steps.results.outputs.artifact-id }}
+      build-output: ${{ steps.build-output.outputs.artifact-id }}
     steps: *test-steps
 
   coverage:
@@ -127,13 +131,13 @@ jobs:
       - name: Download the Windows results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.test-windows.outputs.results }}
+          artifact-ids: ${{ needs.test-windows.outputs.results }}
           path: TestResults/test-windows
 
       - name: Download the Linux results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.test-linux.outputs.results }}
+          artifact-ids: ${{ needs.test-linux.outputs.results }}
           path: TestResults/test-linux
 
       - name: Check the coverage of each package
@@ -147,6 +151,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      packages: ${{ steps.packages.outputs.artifact-id }}
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,15 +164,19 @@ jobs:
         with:
           global-json-file: global.json
 
-      # Packing reads the package versions from the restore. The assemblies come from the next step.
+      # Packing reads the package versions from the restore, and so do the SBOMs. The assemblies come from the next step.
       - name: Restore
         run: dotnet restore
 
       - name: Download the build output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: build-output
+          artifact-ids: ${{ needs.test-linux.outputs.build-output }}
           path: .
+
+      # Before packing, which puts these files into the packages.
+      - name: Write the SBOMs
+        run: ./build/New-Sbom.ps1
 
       - name: Pack
         run: dotnet pack -c Release --no-build -o artifacts/packages
@@ -174,10 +184,11 @@ jobs:
       - name: Check that the packages hold the tested assemblies
         run: ./build/Test-PackedAssembly.ps1 -PackagePath artifacts/packages -RecordPath tested-assemblies.csv
 
-      - name: Check that the two packages belong together
-        run: ./build/Test-ReleasePackage.ps1 -PackagePath artifacts/packages -Sha $env:GITHUB_SHA
+      - name: Check that the two packages belong together and that their SBOMs are right
+        run: ./build/Test-ReleasePackage.ps1 -PackagePath artifacts/packages -Sha $env:GITHUB_SHA -SourcePath src
 
       - name: Upload the packages
+        id: packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nuget-packages
@@ -235,19 +246,19 @@ jobs:
       - name: Download the Windows results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.test-windows.outputs.results }}
+          artifact-ids: ${{ needs.test-windows.outputs.results }}
           path: TestResults/test-windows
 
       - name: Download the Linux results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.test-linux.outputs.results }}
+          artifact-ids: ${{ needs.test-linux.outputs.results }}
           path: TestResults/test-linux
 
       - name: Download the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nuget-packages
+          artifact-ids: ${{ needs.pack.outputs.packages }}
           path: artifacts/packages
 
       - name: Run the repository checks

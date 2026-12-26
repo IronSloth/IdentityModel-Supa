@@ -97,6 +97,8 @@ dotnet add package ValhallaTech.Security.IdentityModel
 dotnet add package ValhallaTech.Security.IdentityModel.AspNetCore
 ```
 
+From the version after 1.0.0 on, each package holds `sbom.cdx.json`, an SBOM (a list of what a package contains and needs) in CycloneDX JSON format. It lists the packages and versions that NuGet resolved when we built the package. Your app can get newer versions, because NuGet picks versions for the whole app.
+
 ## Usage
 
 This is a whole API that accepts tokens of one issuer.
