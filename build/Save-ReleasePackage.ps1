@@ -5,8 +5,9 @@
 Downloads the packages that CI built and tested for a commit, and checks everything that could stop their release.
 
 .DESCRIPTION
-Takes the artifact nuget-packages of the CI run that the push of the commit to master started. A run of a pull request
-never counts, because it tests a merge and not the commit itself. The whole run must have succeeded.
+Takes the artifact nuget-packages of the CI run that the push of the commit to master started, as the job pack uploaded
+it. A run of a pull request never counts, because it tests a merge and not the commit itself. The whole run must have
+succeeded.
 
 Then it checks four things:
 
@@ -59,6 +60,7 @@ $repository = "$owner/IdentityModel-Supa"
 $approvalContext = 'release/security-review'
 
 . (Join-Path -Path $PSScriptRoot -ChildPath 'Compare-PublishedPackage.ps1')
+. (Join-Path -Path $PSScriptRoot -ChildPath 'Save-JobArtifact.ps1')
 
 function Get-GitHubItem {
     <#
@@ -115,8 +117,8 @@ if ($run.conclusion -cne 'success') { throw "CI run $($run.id) of $Sha has the c
 if (Get-GitHubItem -Address "repos/$repository/git/ref/tags/$Version") { throw "The repository already has the tag $Version." }
 
 if (Test-Path -Path (Join-Path -Path $Path -ChildPath '*.nupkg')) { throw "'$Path' already holds packages." }
-& gh run download $run.id --repo $repository --name nuget-packages --dir $Path
-if ($LASTEXITCODE -ne 0) { throw "The packages of CI run $($run.id) cannot be downloaded." }
+$upload = @{ Name = 'nuget-packages'; JobName = 'pack'; StepName = 'Upload the packages' }
+Save-JobArtifact -Repository $repository -RunId $run.id @upload -Path $Path
 
 # Nothing is restored here, so this only checks that the SBOMs are there. The job pack of that run compared them byte for
 # byte with what its restore gives, and the run succeeded.

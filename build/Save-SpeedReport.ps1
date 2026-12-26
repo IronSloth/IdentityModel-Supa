@@ -7,7 +7,7 @@ Saves the speed reports that count for a commit: speed-windows.csv and speed-lin
 .DESCRIPTION
 Reads every attempt of every run of speed.yml that measured the code of the commit, and lets Select-SpeedRun pick the
 first valid one for each system. The check of AC-47 picks the same runs, and it also checks the numbers. This script
-only fetches the files for the GitHub release, so run it after that check.
+only fetches the files for the GitHub release, so run it after that check. It takes each report as its job uploaded it.
 
 GitHub keeps a report for 90 days, and later it stops listing it. A report that is gone is never downloaded. It could
 have been over the limit, so a run that started while it could still be read does not count, as in that check.
@@ -39,42 +39,25 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 . (Join-Path -Path $PSScriptRoot -ChildPath 'Select-SpeedRun.ps1')
+. (Join-Path -Path $PSScriptRoot -ChildPath 'Save-JobArtifact.ps1')
 
 $repository = 'IronSloth/IdentityModel-Supa'
 $root = (Resolve-Path -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath '..')).Path
 $systems = 'windows', 'linux'
 
-function Get-GitHubList {
-    <#
-    .SYNOPSIS
-    Reads every page of an address of GitHub's API, and gives the objects that the filter picks from each page.
-    .PARAMETER Address
-    The address, without the host.
-    .PARAMETER Filter
-    What to take from each page, as a jq filter.
-    .EXAMPLE
-    Get-GitHubList -Address 'repos/owner/name/actions/runs/1/artifacts' -Filter '.artifacts[]'
-    #>
-    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Filter)
-
-    $lines = @(& gh api --method GET --paginate $Address --jq $Filter)
-    if ($LASTEXITCODE -ne 0) { throw "GitHub cannot be read at $Address." }
-    $lines | ConvertFrom-Json
-}
-
 $codeHash = Get-SpeedCodeHash -Commit $Sha -RepositoryPath $root
 $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "speed-$([guid]::NewGuid().ToString('n'))"
 try {
-    $measured = Get-GitHubList -Address "repos/$repository/actions/workflows/speed.yml/runs?per_page=100" -Filter '.workflow_runs[]' |
+    $measured = Read-GitHubList -Address "repos/$repository/actions/workflows/speed.yml/runs?per_page=100" -Filter '.workflow_runs[]' |
         Where-Object { $_.event -ne 'pull_request' -and $_.head_repository.full_name -eq $repository } |
         Where-Object { (Get-SpeedCodeHash -Commit $_.head_sha -RepositoryPath $root) -eq $codeHash }
 
     $runs = @(foreach ($run in $measured) {
-            $artifacts = @(Get-GitHubList -Address "repos/$repository/actions/runs/$($run.id)/artifacts?per_page=100" -Filter '.artifacts[]')
+            $artifacts = @(Read-GitHubList -Address "repos/$repository/actions/runs/$($run.id)/artifacts?per_page=100" -Filter '.artifacts[]')
             for ($attempt = 1; $attempt -le $run.run_attempt; $attempt++) {
                 $address = "repos/$repository/actions/runs/$($run.id)/attempts/$attempt"
-                $record = Get-GitHubList -Address $address -Filter '.'
-                $jobs = @(Get-GitHubList -Address "$address/jobs?per_page=100" -Filter '.jobs[]')
+                $record = Read-GitHubList -Address $address -Filter '.'
+                $jobs = @(Read-GitHubList -Address "$address/jobs?per_page=100" -Filter '.jobs[]')
                 foreach ($system in $systems) {
                     $name = "speed-$system-$attempt"
                     $artifact = $artifacts | Where-Object { $_.name -ceq $name } | Select-Object -First 1
@@ -93,8 +76,8 @@ try {
                     $file = ''
                     if ($artifact -and -not $expiredAt) {
                         $target = Join-Path -Path $folder -ChildPath "$($run.id)-$name"
-                        & gh run download $run.id --repo $repository --name $name --dir $target
-                        if ($LASTEXITCODE -ne 0) { throw "The report $name of speed run $($run.id) cannot be downloaded." }
+                        $upload = @{ Name = $name; JobName = "speed-$system"; StepName = 'Upload the report' }
+                        Save-JobArtifact -Repository $repository -RunId $run.id @upload -Path $target
                         $file = Join-Path -Path $target -ChildPath "speed-$system.csv"
                     }
                     [pscustomobject]@{
